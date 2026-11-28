@@ -120,7 +120,7 @@
     var btn = document.querySelector('.nav-btn[data-view="' + view + '"]');
     if (btn) btn.classList.add('active');
 
-    if (view === 'reports' && state.scriptUrl) {
+    if (view === 'reports') {
       renderReports();
     }
 
