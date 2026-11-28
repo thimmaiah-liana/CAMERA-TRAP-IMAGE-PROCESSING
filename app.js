@@ -1,0 +1,814 @@
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'camtrap_script_url';
+  var SHEET_URL = 'https://docs.google.com/spreadsheets/d/1RT5hxUyUSjLU1LDPB54CHQAfxquYt249CGOwkoCjRMI/edit';
+
+  var APPS_SCRIPT_CODE = [
+    'var HEADERS = ["Date", "Time", "Species", "Count", "Media Link", "Notes", "Timestamp"];',
+    '',
+    'function doGet(e) {',
+    '  try {',
+    '    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet1");',
+    '    if (sheet.getLastRow() === 0) {',
+    '      sheet.appendRow(HEADERS);',
+    '      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
+    '      return respond({ status: "success", data: [] });',
+    '    }',
+    '    var data = sheet.getDataRange().getValues();',
+    '    var headers = data[0];',
+    '    var rows = [];',
+    '    for (var i = 1; i < data.length; i++) {',
+    '      if (!data[i][0] && !data[i][2]) continue;',
+    '      var row = {};',
+    '      for (var j = 0; j < headers.length; j++) {',
+    '        var val = data[i][j];',
+    '        if (val instanceof Date) {',
+    '          row[headers[j]] = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd\'T\'HH:mm:ss");',
+    '        } else {',
+    '          row[headers[j]] = val;',
+    '        }',
+    '      }',
+    '      rows.push(row);',
+    '    }',
+    '    return respond({ status: "success", data: rows });',
+    '  } catch (err) {',
+    '    return respond({ status: "error", message: err.toString() });',
+    '  }',
+    '}',
+    '',
+    'function doPost(e) {',
+    '  try {',
+    '    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet1");',
+    '    if (sheet.getLastRow() === 0) {',
+    '      sheet.appendRow(HEADERS);',
+    '      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
+    '    }',
+    '    var d = JSON.parse(e.postData.contents);',
+    '    sheet.appendRow([',
+    '      d.date || "",',
+    '      d.time || "",',
+    '      d.species || "",',
+    '      parseInt(d.count) || 1,',
+    '      d.mediaLink || "",',
+    '      d.notes || "",',
+    '      new Date().toISOString()',
+    '    ]);',
+    '    return respond({ status: "success", message: "Entry added" });',
+    '  } catch (err) {',
+    '    return respond({ status: "error", message: err.toString() });',
+    '  }',
+    '}',
+    '',
+    'function respond(data) {',
+    '  return ContentService',
+    '    .createTextOutput(JSON.stringify(data))',
+    '    .setMimeType(ContentService.MimeType.JSON);',
+    '}'
+  ].join('\n');
+
+  // ===== State =====
+  var state = {
+    scriptUrl: '',
+    observations: [],
+    currentView: 'entry',
+    loading: false,
+    dataFetched: false
+  };
+
+  // Chart instances
+  var charts = {};
+
+  // ===== Init =====
+  document.addEventListener('DOMContentLoaded', init);
+
+  function init() {
+    try { state.scriptUrl = localStorage.getItem(STORAGE_KEY) || ''; } catch (e) {}
+
+    setupNavigation();
+    setupForm();
+    setupSettings();
+    setDefaultDateTime();
+
+    if (!state.scriptUrl) {
+      showView('settings');
+    } else {
+      fetchData();
+    }
+  }
+
+  // ===== Navigation =====
+  function setupNavigation() {
+    var nav = document.getElementById('main-nav');
+    nav.addEventListener('click', function (e) {
+      var btn = e.target.closest('.nav-btn');
+      if (!btn) return;
+      var view = btn.getAttribute('data-view');
+      showView(view);
+    });
+  }
+
+  function showView(view) {
+    state.currentView = view;
+
+    document.querySelectorAll('.view').forEach(function (el) { el.classList.remove('active'); });
+    document.querySelectorAll('.nav-btn').forEach(function (el) { el.classList.remove('active'); });
+
+    var viewEl = document.getElementById('view-' + view);
+    if (viewEl) viewEl.classList.add('active');
+
+    var btn = document.querySelector('.nav-btn[data-view="' + view + '"]');
+    if (btn) btn.classList.add('active');
+
+    if (view === 'reports' && state.scriptUrl) {
+      renderReports();
+    }
+
+    if (view === 'settings') {
+      updateConnectionStatus();
+    }
+  }
+
+  // ===== Form =====
+  function setDefaultDateTime() {
+    var now = new Date();
+    var dateStr = now.getFullYear() + '-' +
+      String(now.getMonth() + 1).padStart(2, '0') + '-' +
+      String(now.getDate()).padStart(2, '0');
+    var timeStr = String(now.getHours()).padStart(2, '0') + ':' +
+      String(now.getMinutes()).padStart(2, '0');
+
+    document.getElementById('obs-date').value = dateStr;
+    document.getElementById('obs-time').value = timeStr;
+  }
+
+  function setupForm() {
+    var form = document.getElementById('entry-form');
+    form.addEventListener('submit', handleSubmit);
+
+    var mediaInput = document.getElementById('obs-media');
+    mediaInput.addEventListener('input', debounce(function () {
+      var url = getThumbnailUrl(mediaInput.value.trim());
+      var preview = document.getElementById('media-preview');
+      if (url) {
+        preview.innerHTML = '<img src="' + escapeHtml(url) + '" alt="Preview" onerror="this.parentElement.hidden=true">';
+        preview.hidden = false;
+      } else {
+        preview.hidden = true;
+        preview.innerHTML = '';
+      }
+    }, 400));
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+
+    if (!state.scriptUrl) {
+      toast('Please configure your Google Apps Script URL first', 'error');
+      showView('settings');
+      return;
+    }
+
+    var data = {
+      date: document.getElementById('obs-date').value,
+      time: document.getElementById('obs-time').value,
+      species: document.getElementById('obs-species').value.trim(),
+      count: document.getElementById('obs-count').value,
+      mediaLink: document.getElementById('obs-media').value.trim(),
+      notes: document.getElementById('obs-notes').value.trim()
+    };
+
+    if (!data.date || !data.time || !data.species) {
+      toast('Please fill in date, time, and species', 'error');
+      return;
+    }
+
+    var btn = document.getElementById('submit-btn');
+    btn.disabled = true;
+    btn.querySelector('.btn-text').hidden = true;
+    btn.querySelector('.btn-loading').hidden = false;
+
+    addEntry(data)
+      .then(function () {
+        toast('Observation added successfully', 'success');
+        document.getElementById('obs-species').value = '';
+        document.getElementById('obs-count').value = '1';
+        document.getElementById('obs-media').value = '';
+        document.getElementById('obs-notes').value = '';
+        document.getElementById('media-preview').hidden = true;
+        setDefaultDateTime();
+        state.dataFetched = false;
+        return fetchData();
+      })
+      .catch(function (err) {
+        toast('Failed to save: ' + err.message, 'error');
+      })
+      .finally(function () {
+        btn.disabled = false;
+        btn.querySelector('.btn-text').hidden = false;
+        btn.querySelector('.btn-loading').hidden = true;
+      });
+  }
+
+  // ===== Settings =====
+  function setupSettings() {
+    document.getElementById('script-code').textContent = APPS_SCRIPT_CODE;
+
+    document.getElementById('copy-script-btn').addEventListener('click', function () {
+      try {
+        navigator.clipboard.writeText(APPS_SCRIPT_CODE).then(function () {
+          toast('Script copied to clipboard');
+        });
+      } catch (e) {
+        var pre = document.getElementById('script-code');
+        var range = document.createRange();
+        range.selectNodeContents(pre);
+        var sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        toast('Select all and copy manually');
+      }
+    });
+
+    var urlInput = document.getElementById('script-url-input');
+    if (state.scriptUrl) urlInput.value = state.scriptUrl;
+
+    document.getElementById('save-url-btn').addEventListener('click', function () {
+      var url = urlInput.value.trim();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        showUrlHint('Please enter a valid Google Apps Script URL', 'error');
+        return;
+      }
+
+      state.scriptUrl = url;
+      try { localStorage.setItem(STORAGE_KEY, url); } catch (e) {}
+
+      showUrlHint('Connecting...', '');
+
+      fetchData()
+        .then(function () {
+          showUrlHint('Connected successfully!', 'success');
+          updateConnectionStatus();
+          toast('Connected to Google Sheets', 'success');
+          setTimeout(function () { showView('entry'); }, 800);
+        })
+        .catch(function () {
+          showUrlHint('Could not connect. Check the URL and deployment settings.', 'error');
+        });
+    });
+
+    document.getElementById('refresh-btn').addEventListener('click', function () {
+      state.dataFetched = false;
+      fetchData().then(function () {
+        renderReports();
+        toast('Data refreshed');
+      });
+    });
+  }
+
+  function showUrlHint(msg, type) {
+    var hint = document.getElementById('url-hint');
+    hint.textContent = msg;
+    hint.className = 'url-hint' + (type ? ' ' + type : '');
+  }
+
+  function updateConnectionStatus() {
+    var banner = document.getElementById('connection-banner');
+    if (banner) banner.hidden = !state.scriptUrl;
+  }
+
+  // ===== API =====
+  function fetchData() {
+    if (!state.scriptUrl) return Promise.resolve();
+
+    state.loading = true;
+    return fetch(state.scriptUrl)
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'success') {
+          state.observations = (result.data || []).map(normalizeRow);
+          state.dataFetched = true;
+          updateRecentEntries();
+          updateSpeciesDatalist();
+          if (state.currentView === 'reports') renderReports();
+        } else {
+          throw new Error(result.message || 'Unknown error');
+        }
+      })
+      .finally(function () { state.loading = false; });
+  }
+
+  function addEntry(data) {
+    return fetch(state.scriptUrl, {
+      method: 'POST',
+      body: JSON.stringify(data)
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return { status: 'success' }; });
+      })
+      .then(function (result) {
+        if (result.status === 'error') throw new Error(result.message);
+        return result;
+      });
+  }
+
+  function normalizeRow(row) {
+    var dateVal = row['Date'] || '';
+    var timeVal = row['Time'] || '';
+
+    if (dateVal && typeof dateVal === 'string' && dateVal.indexOf('T') > -1) {
+      var d = new Date(dateVal);
+      if (!isNaN(d)) {
+        dateVal = d.getFullYear() + '-' +
+          String(d.getMonth() + 1).padStart(2, '0') + '-' +
+          String(d.getDate()).padStart(2, '0');
+      }
+    }
+
+    if (timeVal && typeof timeVal === 'string' && timeVal.indexOf('T') > -1) {
+      var t = new Date(timeVal);
+      if (!isNaN(t)) {
+        timeVal = String(t.getHours()).padStart(2, '0') + ':' +
+          String(t.getMinutes()).padStart(2, '0');
+      }
+    }
+
+    return {
+      date: dateVal,
+      time: timeVal,
+      species: (row['Species'] || '').toString().trim(),
+      count: parseInt(row['Count']) || 1,
+      mediaLink: (row['Media Link'] || '').toString().trim(),
+      notes: (row['Notes'] || '').toString().trim(),
+      timestamp: row['Timestamp'] || ''
+    };
+  }
+
+  // ===== Recent Entries =====
+  function updateRecentEntries() {
+    var container = document.getElementById('recent-entries');
+    var countEl = document.getElementById('entry-count');
+    var emptyEl = document.getElementById('entries-empty');
+
+    if (!state.observations.length) {
+      container.innerHTML = '';
+      container.appendChild(emptyEl);
+      emptyEl.hidden = false;
+      if (countEl) countEl.textContent = '';
+      return;
+    }
+
+    if (countEl) countEl.textContent = state.observations.length + ' total';
+
+    var recent = state.observations.slice().reverse().slice(0, 15);
+    var html = recent.map(function (obs) {
+      var thumb = getThumbnailUrl(obs.mediaLink);
+      var thumbHtml = thumb
+        ? '<img class="entry-thumb" src="' + escapeHtml(thumb) + '" alt="" onerror="this.style.display=\'none\'">'
+        : '';
+      return '<div class="entry-card">' +
+        '<div class="entry-date">' + escapeHtml(formatDate(obs.date)) + '<br>' + escapeHtml(obs.time) + '</div>' +
+        '<div class="entry-info">' +
+          '<div class="entry-species">' + escapeHtml(obs.species) + '</div>' +
+          (obs.notes ? '<div class="entry-notes">' + escapeHtml(obs.notes) + '</div>' : '') +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:8px">' +
+          thumbHtml +
+          '<span class="entry-count-badge">' + obs.count + '</span>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    container.innerHTML = html;
+  }
+
+  function updateSpeciesDatalist() {
+    var speciesSet = {};
+    state.observations.forEach(function (obs) {
+      if (obs.species) speciesSet[obs.species] = true;
+    });
+    var list = document.getElementById('species-list');
+    list.innerHTML = Object.keys(speciesSet).sort().map(function (s) {
+      return '<option value="' + escapeHtml(s) + '">';
+    }).join('');
+  }
+
+  // ===== Reports =====
+  function renderReports() {
+    var loadingEl = document.getElementById('reports-loading');
+    var emptyEl = document.getElementById('reports-empty');
+    var contentEl = document.getElementById('reports-content');
+
+    if (state.loading) {
+      loadingEl.hidden = false;
+      emptyEl.hidden = true;
+      contentEl.hidden = true;
+      return;
+    }
+
+    loadingEl.hidden = true;
+
+    if (!state.observations.length) {
+      emptyEl.hidden = false;
+      contentEl.hidden = true;
+      return;
+    }
+
+    emptyEl.hidden = true;
+    contentEl.hidden = false;
+
+    renderKPIs();
+    renderSpeciesChart();
+    renderActivityChart();
+    renderTimelineChart();
+    renderGallery();
+    renderDataTable();
+  }
+
+  function renderKPIs() {
+    var obs = state.observations;
+    var totalObs = obs.length;
+    var speciesSet = {};
+    var totalIndiv = 0;
+    var dateSet = {};
+
+    obs.forEach(function (o) {
+      if (o.species) speciesSet[o.species] = true;
+      totalIndiv += o.count;
+      if (o.date) dateSet[o.date] = true;
+    });
+
+    var uniqueSpecies = Object.keys(speciesSet).length;
+    var surveyDays = Object.keys(dateSet).length;
+
+    var dates = Object.keys(dateSet).sort();
+    var dateRange = dates.length
+      ? formatDate(dates[0]) + ' – ' + formatDate(dates[dates.length - 1])
+      : '—';
+
+    var grid = document.getElementById('kpi-grid');
+    grid.innerHTML = [
+      kpiCard('Observations', totalObs, ''),
+      kpiCard('Species', uniqueSpecies, ''),
+      kpiCard('Individuals', totalIndiv, ''),
+      kpiCard('Survey Days', surveyDays, dateRange)
+    ].join('');
+  }
+
+  function kpiCard(label, value, sub) {
+    return '<div class="kpi-card">' +
+      '<div class="kpi-label">' + label + '</div>' +
+      '<div class="kpi-value">' + value + '</div>' +
+      (sub ? '<div class="kpi-sub">' + sub + '</div>' : '') +
+    '</div>';
+  }
+
+  // ===== Charts =====
+  function getChartColors() {
+    var s = getComputedStyle(document.documentElement);
+    return {
+      categorical: [
+        s.getPropertyValue('--chart-1').trim(),
+        s.getPropertyValue('--chart-2').trim(),
+        s.getPropertyValue('--chart-3').trim(),
+        s.getPropertyValue('--chart-4').trim(),
+        s.getPropertyValue('--chart-5').trim(),
+        s.getPropertyValue('--chart-6').trim(),
+        s.getPropertyValue('--chart-7').trim(),
+        s.getPropertyValue('--chart-8').trim()
+      ],
+      primary: s.getPropertyValue('--primary').trim(),
+      text: s.getPropertyValue('--text').trim(),
+      textSecondary: s.getPropertyValue('--chart-text').trim(),
+      grid: s.getPropertyValue('--chart-grid').trim(),
+      surface: s.getPropertyValue('--chart-surface').trim()
+    };
+  }
+
+  function renderSpeciesChart() {
+    var speciesCounts = {};
+    state.observations.forEach(function (o) {
+      if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
+    });
+
+    var entries = Object.entries(speciesCounts)
+      .sort(function (a, b) { return b[1] - a[1]; })
+      .slice(0, 12);
+
+    var labels = entries.map(function (e) { return e[0]; });
+    var data = entries.map(function (e) { return e[1]; });
+    var c = getChartColors();
+
+    if (charts.species) charts.species.destroy();
+
+    charts.species = new Chart(document.getElementById('chart-species'), {
+      type: 'bar',
+      data: {
+        labels: labels,
+        datasets: [{
+          data: data,
+          backgroundColor: c.categorical.slice(0, labels.length),
+          borderRadius: 4,
+          borderSkipped: false,
+          barThickness: 18
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: c.text,
+            titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 12 },
+            cornerRadius: 6,
+            padding: 10,
+            callbacks: {
+              label: function (ctx) { return ctx.parsed.x + ' individuals'; }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { color: c.grid, drawBorder: false },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 } },
+            border: { display: false }
+          },
+          y: {
+            grid: { display: false },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 12 } },
+            border: { display: false }
+          }
+        }
+      }
+    });
+
+    var canvas = document.getElementById('chart-species');
+    canvas.parentElement.style.height = Math.max(200, labels.length * 32 + 40) + 'px';
+  }
+
+  function renderActivityChart() {
+    var hourCounts = new Array(24).fill(0);
+    state.observations.forEach(function (o) {
+      if (o.time) {
+        var hour = parseInt(o.time.split(':')[0]);
+        if (!isNaN(hour) && hour >= 0 && hour < 24) hourCounts[hour]++;
+      }
+    });
+
+    var labels = hourCounts.map(function (_, i) {
+      return String(i).padStart(2, '0') + ':00';
+    });
+    var c = getChartColors();
+
+    if (charts.activity) charts.activity.destroy();
+
+    charts.activity = new Chart(document.getElementById('chart-activity'), {
+      type: 'bar',
+      data: {
+        labels: labels,
+        datasets: [{
+          data: hourCounts,
+          backgroundColor: c.primary + '99',
+          hoverBackgroundColor: c.primary,
+          borderRadius: { topLeft: 3, topRight: 3 },
+          borderSkipped: 'bottom'
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: c.text,
+            titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 12 },
+            cornerRadius: 6,
+            padding: 10,
+            callbacks: {
+              label: function (ctx) { return ctx.parsed.y + ' observations'; }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 10 },
+              maxRotation: 0,
+              callback: function (val, i) { return i % 3 === 0 ? labels[i] : ''; }
+            },
+            border: { display: false }
+          },
+          y: {
+            grid: { color: c.grid, drawBorder: false },
+            ticks: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 11 },
+              stepSize: 1
+            },
+            beginAtZero: true,
+            border: { display: false }
+          }
+        }
+      }
+    });
+
+    document.getElementById('chart-activity').parentElement.style.height = '220px';
+  }
+
+  function renderTimelineChart() {
+    var dateCounts = {};
+    state.observations.forEach(function (o) {
+      if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1;
+    });
+
+    var dates = Object.keys(dateCounts).sort();
+    var counts = dates.map(function (d) { return dateCounts[d]; });
+    var c = getChartColors();
+
+    if (charts.timeline) charts.timeline.destroy();
+
+    charts.timeline = new Chart(document.getElementById('chart-timeline'), {
+      type: 'line',
+      data: {
+        labels: dates.map(function (d) { return formatDate(d); }),
+        datasets: [{
+          data: counts,
+          borderColor: c.primary,
+          backgroundColor: c.primary + '18',
+          borderWidth: 2,
+          fill: true,
+          tension: 0.3,
+          pointRadius: dates.length > 30 ? 0 : 4,
+          pointHoverRadius: 6,
+          pointBackgroundColor: c.surface,
+          pointBorderColor: c.primary,
+          pointBorderWidth: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: c.text,
+            titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 12 },
+            cornerRadius: 6,
+            padding: 10,
+            callbacks: {
+              label: function (ctx) { return ctx.parsed.y + ' observations'; }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 11 },
+              maxRotation: 0,
+              maxTicksLimit: 10
+            },
+            border: { display: false }
+          },
+          y: {
+            grid: { color: c.grid, drawBorder: false },
+            ticks: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 11 },
+              stepSize: 1
+            },
+            beginAtZero: true,
+            border: { display: false }
+          }
+        }
+      }
+    });
+  }
+
+  function renderGallery() {
+    var section = document.getElementById('gallery-section');
+    var grid = document.getElementById('gallery-grid');
+
+    var withMedia = state.observations.filter(function (o) {
+      return o.mediaLink && getThumbnailUrl(o.mediaLink);
+    }).slice().reverse().slice(0, 8);
+
+    if (!withMedia.length) {
+      section.hidden = true;
+      return;
+    }
+
+    section.hidden = false;
+    grid.innerHTML = withMedia.map(function (obs) {
+      var thumb = getThumbnailUrl(obs.mediaLink);
+      return '<a class="gallery-item" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">' +
+        '<img class="gallery-img" src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">' +
+        '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
+      '</a>';
+    }).join('');
+  }
+
+  function renderDataTable() {
+    var tbody = document.getElementById('data-tbody');
+    var sorted = state.observations.slice().reverse();
+
+    if (!sorted.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No observations recorded</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = sorted.map(function (obs) {
+      var mediaCell = obs.mediaLink
+        ? '<a href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">View</a>'
+        : '—';
+      return '<tr>' +
+        '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
+        '<td>' + escapeHtml(obs.time) + '</td>' +
+        '<td><strong>' + escapeHtml(obs.species) + '</strong></td>' +
+        '<td>' + obs.count + '</td>' +
+        '<td>' + mediaCell + '</td>' +
+        '<td title="' + escapeHtml(obs.notes) + '">' + escapeHtml(obs.notes || '—') + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  // ===== Utilities =====
+  function getThumbnailUrl(link) {
+    if (!link) return null;
+
+    var driveMatch = link.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    if (driveMatch) return 'https://drive.google.com/thumbnail?id=' + driveMatch[1] + '&sz=w400';
+
+    var driveOpen = link.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (driveOpen) return 'https://drive.google.com/thumbnail?id=' + driveOpen[1] + '&sz=w400';
+
+    var ytMatch = link.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]+)/);
+    if (ytMatch) return 'https://img.youtube.com/vi/' + ytMatch[1] + '/mqdefault.jpg';
+
+    if (/\.(jpg|jpeg|png|gif|webp)(\?|$)/i.test(link)) return link;
+
+    return null;
+  }
+
+  function formatDate(dateStr) {
+    if (!dateStr) return '—';
+    var parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var m = parseInt(parts[1]) - 1;
+    return (months[m] || parts[1]) + ' ' + parseInt(parts[2]) + ', ' + parts[0];
+  }
+
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function debounce(fn, ms) {
+    var timer;
+    return function () {
+      var args = arguments;
+      var ctx = this;
+      clearTimeout(timer);
+      timer = setTimeout(function () { fn.apply(ctx, args); }, ms);
+    };
+  }
+
+  function toast(msg, type) {
+    var el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'toast' + (type ? ' toast-' + type : '');
+    el.hidden = false;
+
+    requestAnimationFrame(function () {
+      el.classList.add('show');
+    });
+
+    setTimeout(function () {
+      el.classList.remove('show');
+      setTimeout(function () { el.hidden = true; }, 200);
+    }, 3000);
+  }
+
+  // Listen for theme changes to re-render charts
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+      if (state.currentView === 'reports' && state.observations.length) {
+        renderReports();
+      }
+    });
+  }
+})();

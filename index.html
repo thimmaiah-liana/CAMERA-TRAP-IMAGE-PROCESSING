@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CamTrap</title>
+    <meta name="description" content="Camera trap image assessment and reporting tool">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232D6A4F' stroke-width='2'><path d='M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z'/><circle cx='12' cy='13' r='4'/></svg>">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+
+    <header class="app-header">
+        <div class="header-inner">
+            <div class="logo">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                    <circle cx="12" cy="13" r="4"/>
+                </svg>
+                <span>CamTrap</span>
+            </div>
+            <nav class="main-nav" id="main-nav">
+                <button class="nav-btn active" data-view="entry" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>Entry</span>
+                </button>
+                <button class="nav-btn" data-view="reports" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    <span>Reports</span>
+                </button>
+                <button class="nav-btn" data-view="settings" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Setup</span>
+                </button>
+            </nav>
+        </div>
+    </header>
+
+    <main class="main-content">
+
+        <!-- ======= ENTRY VIEW ======= -->
+        <section id="view-entry" class="view active">
+            <div class="view-container">
+                <div class="view-header">
+                    <h2>New Observation</h2>
+                    <p>Record a camera trap sighting</p>
+                </div>
+
+                <form id="entry-form" class="entry-form" novalidate>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="obs-date">Date</label>
+                            <input type="date" id="obs-date" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="obs-time">Time</label>
+                            <input type="time" id="obs-time" required>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group flex-2">
+                            <label for="obs-species">Species</label>
+                            <input type="text" id="obs-species" list="species-list" placeholder="e.g. Tiger, Leopard, Elephant" required autocomplete="off">
+                            <datalist id="species-list"></datalist>
+                        </div>
+                        <div class="form-group">
+                            <label for="obs-count">Individuals</label>
+                            <input type="number" id="obs-count" min="1" value="1" required>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="obs-media">Image / Video Link</label>
+                        <input type="url" id="obs-media" placeholder="Paste Google Drive or direct image URL">
+                        <div id="media-preview" class="media-preview" hidden></div>
+                    </div>
+                    <div class="form-group">
+                        <label for="obs-notes">Notes <span class="label-hint">(optional)</span></label>
+                        <textarea id="obs-notes" rows="2" placeholder="Location, behaviour, camera ID..."></textarea>
+                    </div>
+                    <button type="submit" class="btn-primary" id="submit-btn">
+                        <span class="btn-text">Add Observation</span>
+                        <span class="btn-loading" hidden>
+                            <span class="spinner-sm"></span> Saving...
+                        </span>
+                    </button>
+                </form>
+
+                <div class="recent-section">
+                    <div class="section-header">
+                        <h3>Recent Entries</h3>
+                        <span class="entry-count" id="entry-count"></span>
+                    </div>
+                    <div id="recent-entries" class="recent-entries">
+                        <div class="empty-state" id="entries-empty">
+                            <p>No observations recorded yet</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======= REPORTS VIEW ======= -->
+        <section id="view-reports" class="view">
+            <div class="view-container">
+                <div class="view-header">
+                    <div>
+                        <h2>Reports</h2>
+                        <p>Camera trap data summary</p>
+                    </div>
+                    <button type="button" class="btn-secondary" id="refresh-btn">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                        Refresh
+                    </button>
+                </div>
+
+                <!-- Loading -->
+                <div id="reports-loading" class="loading-state" hidden>
+                    <div class="spinner"></div>
+                    <p>Loading data...</p>
+                </div>
+
+                <!-- Empty -->
+                <div id="reports-empty" class="empty-state-lg" hidden>
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    <h3>No data yet</h3>
+                    <p>Add your first observation to see reports</p>
+                </div>
+
+                <!-- Dashboard content -->
+                <div id="reports-content" hidden>
+                    <div class="kpi-grid" id="kpi-grid"></div>
+
+                    <div class="charts-grid">
+                        <div class="chart-card">
+                            <h3 class="chart-title">Species Frequency</h3>
+                            <div class="chart-wrap"><canvas id="chart-species"></canvas></div>
+                        </div>
+                        <div class="chart-card">
+                            <h3 class="chart-title">Activity Pattern <span class="chart-subtitle">by hour of day</span></h3>
+                            <div class="chart-wrap"><canvas id="chart-activity"></canvas></div>
+                        </div>
+                    </div>
+
+                    <div class="chart-card chart-card-full">
+                        <h3 class="chart-title">Observations Over Time</h3>
+                        <div class="chart-wrap chart-wrap-wide"><canvas id="chart-timeline"></canvas></div>
+                    </div>
+
+                    <div class="gallery-section" id="gallery-section" hidden>
+                        <h3 class="section-title">Recent Captures</h3>
+                        <div class="gallery-grid" id="gallery-grid"></div>
+                    </div>
+
+                    <div class="table-section">
+                        <h3 class="section-title">All Observations</h3>
+                        <div class="table-wrap">
+                            <table class="data-table" id="data-table">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Time</th>
+                                        <th>Species</th>
+                                        <th>Count</th>
+                                        <th>Media</th>
+                                        <th>Notes</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="data-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======= SETTINGS VIEW ======= -->
+        <section id="view-settings" class="view">
+            <div class="view-container view-container-narrow">
+                <div class="view-header">
+                    <h2>Setup</h2>
+                    <p>Connect to your Google Sheet</p>
+                </div>
+
+                <div id="connection-banner" class="connection-banner" hidden>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                    <span>Connected to Google Sheets</span>
+                </div>
+
+                <div class="setup-steps">
+                    <div class="step">
+                        <div class="step-num">1</div>
+                        <div class="step-body">
+                            <h3>Open your Google Sheet</h3>
+                            <p>Go to your spreadsheet, click <strong>Extensions &rarr; Apps Script</strong></p>
+                            <a href="https://docs.google.com/spreadsheets/d/1RT5hxUyUSjLU1LDPB54CHQAfxquYt249CGOwkoCjRMI/edit" class="sheet-link" target="_blank" rel="noopener">
+                                Open Sheet
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div class="step">
+                        <div class="step-num">2</div>
+                        <div class="step-body">
+                            <h3>Paste the script code</h3>
+                            <p>Delete any existing code in the editor and paste this</p>
+                            <div class="code-block">
+                                <pre id="script-code"></pre>
+                                <button type="button" class="btn-copy" id="copy-script-btn">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                    <span>Copy</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="step">
+                        <div class="step-num">3</div>
+                        <div class="step-body">
+                            <h3>Deploy as Web App</h3>
+                            <p>Click <strong>Deploy &rarr; New deployment &rarr; Web app</strong></p>
+                            <ul class="deploy-list">
+                                <li>Execute as: <strong>Me</strong></li>
+                                <li>Who has access: <strong>Anyone</strong></li>
+                            </ul>
+                            <p>Click <strong>Deploy</strong>, then authorize when prompted. Copy the web app URL.</p>
+                        </div>
+                    </div>
+
+                    <div class="step">
+                        <div class="step-num">4</div>
+                        <div class="step-body">
+                            <h3>Paste the URL here</h3>
+                            <div class="url-input-row">
+                                <input type="url" id="script-url-input" placeholder="https://script.google.com/macros/s/.../exec" class="url-input">
+                                <button type="button" class="btn-primary" id="save-url-btn">Connect</button>
+                            </div>
+                            <p class="url-hint" id="url-hint"></p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script src="app.js"></script>
+</body>
+</html>
