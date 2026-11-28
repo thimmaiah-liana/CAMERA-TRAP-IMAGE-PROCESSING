@@ -2,83 +2,115 @@
   'use strict';
 
   var STORAGE_KEY = 'camtrap_script_url';
-  var SHEET_URL = 'https://docs.google.com/spreadsheets/d/1RT5hxUyUSjLU1LDPB54CHQAfxquYt249CGOwkoCjRMI/edit';
+  var PROJECT_KEY = 'camtrap_project';
 
   var APPS_SCRIPT_CODE = [
     'var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Media Link", "Notes", "Timestamp"];',
     '',
     'function doGet(e) {',
     '  try {',
-    '    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet1");',
-    '    if (sheet.getLastRow() === 0) {',
-    '      sheet.appendRow(HEADERS);',
-    '      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
-    '      return respond({ status: "success", data: [] });',
+    '    var action = (e.parameter && e.parameter.action) || "projects";',
+    '    switch (action) {',
+    '      case "projects": return respond(getProjects());',
+    '      case "read": return respond(readProject(e.parameter.project));',
+    '      default: return respond({status: "error", message: "Unknown action"});',
     '    }',
-    '    var data = sheet.getDataRange().getValues();',
-    '    var headers = data[0];',
-    '    var rows = [];',
-    '    for (var i = 1; i < data.length; i++) {',
-    '      if (!data[i][0] && !data[i][2]) continue;',
-    '      var row = {};',
-    '      for (var j = 0; j < headers.length; j++) {',
-    '        var val = data[i][j];',
-    '        if (val instanceof Date) {',
-    '          row[headers[j]] = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd\'T\'HH:mm:ss");',
-    '        } else {',
-    '          row[headers[j]] = val;',
-    '        }',
-    '      }',
-    '      rows.push(row);',
-    '    }',
-    '    return respond({ status: "success", data: rows });',
-    '  } catch (err) {',
-    '    return respond({ status: "error", message: err.toString() });',
-    '  }',
+    '  } catch (err) { return respond({status: "error", message: err.toString()}); }',
     '}',
     '',
     'function doPost(e) {',
     '  try {',
-    '    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Sheet1");',
-    '    if (sheet.getLastRow() === 0) {',
-    '      sheet.appendRow(HEADERS);',
-    '      sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
-    '    }',
     '    var d = JSON.parse(e.postData.contents);',
-    '    sheet.appendRow([',
-    '      d.date || "",',
-    '      d.time || "",',
-    '      d.species || "",',
-    '      parseInt(d.count) || 1,',
-    '      d.behavior || "",',
-    '      d.feedingOn || "",',
-    '      d.mediaLink || "",',
-    '      d.notes || "",',
-    '      new Date().toISOString()',
-    '    ]);',
-    '    return respond({ status: "success", message: "Entry added" });',
-    '  } catch (err) {',
-    '    return respond({ status: "error", message: err.toString() });',
-    '  }',
+    '    var action = d.action || "add";',
+    '    switch (action) {',
+    '      case "add": return respond(addEntry(d));',
+    '      case "createProject": return respond(createProject(d.name));',
+    '      default: return respond({status: "error", message: "Unknown action"});',
+    '    }',
+    '  } catch (err) { return respond({status: "error", message: err.toString()}); }',
     '}',
     '',
     'function respond(data) {',
-    '  return ContentService',
-    '    .createTextOutput(JSON.stringify(data))',
+    '  return ContentService.createTextOutput(JSON.stringify(data))',
     '    .setMimeType(ContentService.MimeType.JSON);',
+    '}',
+    '',
+    'function getProjects() {',
+    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
+    '  var sheets = ss.getSheets();',
+    '  var projects = [];',
+    '  for (var i = 0; i < sheets.length; i++) {',
+    '    var name = sheets[i].getName();',
+    '    if (name.charAt(0) === "_") continue;',
+    '    projects.push({name: name, entries: Math.max(0, sheets[i].getLastRow() - 1)});',
+    '  }',
+    '  return {status: "success", projects: projects};',
+    '}',
+    '',
+    'function createProject(name) {',
+    '  if (!name || !name.trim()) return {status: "error", message: "Project name is required"};',
+    '  name = name.trim();',
+    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
+    '  if (ss.getSheetByName(name)) return {status: "error", message: "Project already exists"};',
+    '  var sheet = ss.insertSheet(name);',
+    '  sheet.appendRow(HEADERS);',
+    '  sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
+    '  sheet.setFrozenRows(1);',
+    '  return {status: "success", message: "Project created"};',
+    '}',
+    '',
+    'function readProject(project) {',
+    '  if (!project) return {status: "error", message: "Project name is required"};',
+    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
+    '  var sheet = ss.getSheetByName(project);',
+    '  if (!sheet) return {status: "error", message: "Project not found"};',
+    '  if (sheet.getLastRow() <= 1) return {status: "success", data: []};',
+    '  var data = sheet.getDataRange().getValues();',
+    '  var headers = data[0];',
+    '  var rows = [];',
+    '  for (var i = 1; i < data.length; i++) {',
+    '    if (!data[i][0] && !data[i][2]) continue;',
+    '    var row = {};',
+    '    for (var j = 0; j < headers.length; j++) {',
+    '      var val = data[i][j];',
+    '      if (val instanceof Date) {',
+    '        row[headers[j]] = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd\'T\'HH:mm:ss");',
+    '      } else { row[headers[j]] = val; }',
+    '    }',
+    '    rows.push(row);',
+    '  }',
+    '  return {status: "success", data: rows};',
+    '}',
+    '',
+    'function addEntry(d) {',
+    '  if (!d.project) return {status: "error", message: "Project is required"};',
+    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
+    '  var sheet = ss.getSheetByName(d.project);',
+    '  if (!sheet) return {status: "error", message: "Project not found"};',
+    '  if (sheet.getLastRow() === 0) {',
+    '    sheet.appendRow(HEADERS);',
+    '    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
+    '  }',
+    '  sheet.appendRow([',
+    '    d.date || "", d.time || "", d.species || "", parseInt(d.count) || 1,',
+    '    d.behavior || "", d.feedingOn || "", d.mediaLink || "", d.notes || "",',
+    '    new Date().toISOString()',
+    '  ]);',
+    '  return {status: "success", message: "Entry added"};',
     '}'
   ].join('\n');
 
   // ===== State =====
   var state = {
     scriptUrl: '',
+    currentProject: '',
+    projects: [],
     observations: [],
-    currentView: 'entry',
+    currentView: 'projects',
     loading: false,
     dataFetched: false
   };
 
-  // Chart instances
   var charts = {};
 
   // ===== Init =====
@@ -86,16 +118,26 @@
 
   function init() {
     try { state.scriptUrl = localStorage.getItem(STORAGE_KEY) || ''; } catch (e) {}
+    try { state.currentProject = localStorage.getItem(PROJECT_KEY) || ''; } catch (e) {}
 
     setupNavigation();
     setupForm();
     setupSettings();
+    setupProjectPicker();
     setDefaultDateTime();
 
     if (!state.scriptUrl) {
       showView('settings');
     } else {
-      fetchData();
+      fetchProjects().then(function () {
+        if (state.currentProject && state.projects.some(function (p) { return p.name === state.currentProject; })) {
+          selectProject(state.currentProject);
+        } else {
+          showView('projects');
+        }
+      }).catch(function () {
+        showView('settings');
+      });
     }
   }
 
@@ -122,13 +164,123 @@
     var btn = document.querySelector('.nav-btn[data-view="' + view + '"]');
     if (btn) btn.classList.add('active');
 
-    if (view === 'reports') {
-      renderReports();
+    var nav = document.getElementById('main-nav');
+    var projectBar = document.getElementById('project-bar');
+    var isProjectView = (view === 'projects');
+
+    if (isProjectView) {
+      nav.hidden = true;
+      projectBar.hidden = true;
+    } else if (view === 'settings' && !state.currentProject) {
+      nav.hidden = true;
+      projectBar.hidden = true;
+    } else {
+      nav.hidden = false;
+      projectBar.hidden = !state.currentProject;
+      if (state.currentProject) {
+        document.getElementById('project-bar-name').textContent = state.currentProject;
+      }
     }
 
-    if (view === 'settings') {
-      updateConnectionStatus();
+    if (view === 'reports') renderReports();
+    if (view === 'settings') updateConnectionStatus();
+  }
+
+  // ===== Project Picker =====
+  function setupProjectPicker() {
+    document.getElementById('switch-project-btn').addEventListener('click', function () {
+      state.currentProject = '';
+      try { localStorage.removeItem(PROJECT_KEY); } catch (e) {}
+      state.observations = [];
+      state.dataFetched = false;
+      fetchProjects().then(function () { showView('projects'); });
+    });
+
+    document.getElementById('create-project-btn').addEventListener('click', function () {
+      var input = document.getElementById('new-project-name');
+      var name = input.value.trim();
+      if (!name) { toast('Please enter a project name', 'error'); return; }
+
+      var btn = document.getElementById('create-project-btn');
+      btn.disabled = true;
+      btn.textContent = 'Creating...';
+
+      fetch(state.scriptUrl, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'createProject', name: name })
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (result) {
+          if (result.status === 'error') throw new Error(result.message);
+          toast('Project "' + name + '" created', 'success');
+          input.value = '';
+          document.getElementById('new-project-row').hidden = true;
+          return fetchProjects();
+        })
+        .then(function () {
+          selectProject(name);
+        })
+        .catch(function (err) {
+          toast('Failed: ' + err.message, 'error');
+        })
+        .finally(function () {
+          btn.disabled = false;
+          btn.textContent = 'Create';
+        });
+    });
+
+    document.getElementById('show-new-project-btn').addEventListener('click', function () {
+      var row = document.getElementById('new-project-row');
+      row.hidden = false;
+      document.getElementById('new-project-name').focus();
+    });
+
+    document.getElementById('cancel-new-project-btn').addEventListener('click', function () {
+      document.getElementById('new-project-row').hidden = true;
+      document.getElementById('new-project-name').value = '';
+    });
+
+    document.getElementById('new-project-name').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('create-project-btn').click();
+      }
+    });
+  }
+
+  function selectProject(name) {
+    state.currentProject = name;
+    try { localStorage.setItem(PROJECT_KEY, name); } catch (e) {}
+    state.observations = [];
+    state.dataFetched = false;
+    showView('entry');
+    fetchData();
+  }
+
+  function renderProjectGrid() {
+    var grid = document.getElementById('project-grid');
+    if (!state.projects.length) {
+      grid.innerHTML = '<div class="empty-state"><p>No projects yet. Create your first one below.</p></div>';
+      document.getElementById('new-project-row').hidden = false;
+      document.getElementById('new-project-name').focus();
+      return;
     }
+
+    var html = state.projects.map(function (p) {
+      return '<button type="button" class="project-card" data-project="' + escapeHtml(p.name) + '">' +
+        '<div class="project-card-name">' + escapeHtml(p.name) + '</div>' +
+        '<div class="project-card-meta">' + p.entries + ' observation' + (p.entries !== 1 ? 's' : '') + '</div>' +
+      '</button>';
+    }).join('');
+
+    grid.innerHTML = html;
+
+    grid.addEventListener('click', function (e) {
+      var card = e.target.closest('.project-card');
+      if (!card) return;
+      var name = card.getAttribute('data-project');
+      if (name) selectProject(name);
+    });
   }
 
   // ===== Form =====
@@ -178,9 +330,17 @@
       return;
     }
 
+    if (!state.currentProject) {
+      toast('Please select a project first', 'error');
+      showView('projects');
+      return;
+    }
+
     var behaviorVal = document.getElementById('obs-behavior').value;
     var feedingOnVal = document.getElementById('obs-feeding-on').value.trim();
     var data = {
+      action: 'add',
+      project: state.currentProject,
       date: document.getElementById('obs-date').value,
       time: document.getElementById('obs-time').value,
       species: document.getElementById('obs-species').value.trim(),
@@ -261,12 +421,12 @@
 
       showUrlHint('Connecting...', '');
 
-      fetchData()
+      fetchProjects()
         .then(function () {
           showUrlHint('Connected successfully!', 'success');
           updateConnectionStatus();
           toast('Connected to Google Sheets', 'success');
-          setTimeout(function () { showView('entry'); }, 800);
+          setTimeout(function () { showView('projects'); }, 800);
         })
         .catch(function () {
           showUrlHint('Could not connect. Check the URL and deployment settings.', 'error');
@@ -294,11 +454,28 @@
   }
 
   // ===== API =====
-  function fetchData() {
+  function fetchProjects() {
     if (!state.scriptUrl) return Promise.resolve();
 
+    return fetch(state.scriptUrl + '?action=projects')
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'success') {
+          state.projects = result.projects || [];
+          if (state.currentView === 'projects') renderProjectGrid();
+        } else {
+          throw new Error(result.message || 'Unknown error');
+        }
+      });
+  }
+
+  function fetchData() {
+    if (!state.scriptUrl || !state.currentProject) return Promise.resolve();
+
     state.loading = true;
-    return fetch(state.scriptUrl)
+    if (state.currentView === 'reports') renderReports();
+
+    return fetch(state.scriptUrl + '?action=read&project=' + encodeURIComponent(state.currentProject))
       .then(function (res) { return res.json(); })
       .then(function (result) {
         if (result.status === 'success') {
@@ -833,7 +1010,6 @@
     }, 3000);
   }
 
-  // Listen for theme changes to re-render charts
   if (window.matchMedia) {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
       if (state.currentView === 'reports' && state.observations.length) {

@@ -40,7 +40,37 @@
         </div>
     </header>
 
+    <div class="project-bar" id="project-bar" hidden>
+        <div class="project-bar-inner">
+            <span class="project-bar-label">Project:</span>
+            <strong class="project-bar-name" id="project-bar-name"></strong>
+            <button type="button" class="btn-switch" id="switch-project-btn">Switch</button>
+        </div>
+    </div>
+
     <main class="main-content">
+
+        <!-- ======= PROJECT PICKER VIEW ======= -->
+        <section id="view-projects" class="view">
+            <div class="view-container">
+                <div class="view-header">
+                    <h2>Your Projects</h2>
+                    <p>Select a project or create a new one</p>
+                </div>
+                <div class="project-grid" id="project-grid"></div>
+                <div class="new-project-section">
+                    <button type="button" class="btn-secondary" id="show-new-project-btn">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        New Project
+                    </button>
+                    <div class="new-project-row" id="new-project-row" hidden>
+                        <input type="text" id="new-project-name" placeholder="Project name" class="url-input" maxlength="80">
+                        <button type="button" class="btn-primary" id="create-project-btn">Create</button>
+                        <button type="button" class="btn-ghost" id="cancel-new-project-btn">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        </section>
 
         <!-- ======= ENTRY VIEW ======= -->
         <section id="view-entry" class="view active">
