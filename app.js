@@ -5,7 +5,7 @@
   var SHEET_URL = 'https://docs.google.com/spreadsheets/d/1RT5hxUyUSjLU1LDPB54CHQAfxquYt249CGOwkoCjRMI/edit';
 
   var APPS_SCRIPT_CODE = [
-    'var HEADERS = ["Date", "Time", "Species", "Count", "Media Link", "Notes", "Timestamp"];',
+    'var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Media Link", "Notes", "Timestamp"];',
     '',
     'function doGet(e) {',
     '  try {',
@@ -50,6 +50,8 @@
     '      d.time || "",',
     '      d.species || "",',
     '      parseInt(d.count) || 1,',
+    '      d.behavior || "",',
+    '      d.feedingOn || "",',
     '      d.mediaLink || "",',
     '      d.notes || "",',
     '      new Date().toISOString()',
@@ -146,6 +148,13 @@
     var form = document.getElementById('entry-form');
     form.addEventListener('submit', handleSubmit);
 
+    var behaviorSelect = document.getElementById('obs-behavior');
+    var feedingGroup = document.getElementById('feeding-on-group');
+    behaviorSelect.addEventListener('change', function () {
+      feedingGroup.hidden = behaviorSelect.value !== 'Feeding';
+      if (feedingGroup.hidden) document.getElementById('obs-feeding-on').value = '';
+    });
+
     var mediaInput = document.getElementById('obs-media');
     mediaInput.addEventListener('input', debounce(function () {
       var url = getThumbnailUrl(mediaInput.value.trim());
@@ -169,11 +178,15 @@
       return;
     }
 
+    var behaviorVal = document.getElementById('obs-behavior').value;
+    var feedingOnVal = document.getElementById('obs-feeding-on').value.trim();
     var data = {
       date: document.getElementById('obs-date').value,
       time: document.getElementById('obs-time').value,
       species: document.getElementById('obs-species').value.trim(),
       count: document.getElementById('obs-count').value,
+      behavior: behaviorVal,
+      feedingOn: behaviorVal === 'Feeding' ? feedingOnVal : '',
       mediaLink: document.getElementById('obs-media').value.trim(),
       notes: document.getElementById('obs-notes').value.trim()
     };
@@ -193,6 +206,9 @@
         toast('Observation added successfully', 'success');
         document.getElementById('obs-species').value = '';
         document.getElementById('obs-count').value = '1';
+        document.getElementById('obs-behavior').value = '';
+        document.getElementById('obs-feeding-on').value = '';
+        document.getElementById('feeding-on-group').hidden = true;
         document.getElementById('obs-media').value = '';
         document.getElementById('obs-notes').value = '';
         document.getElementById('media-preview').hidden = true;
@@ -338,6 +354,8 @@
       time: timeVal,
       species: (row['Species'] || '').toString().trim(),
       count: parseInt(row['Count']) || 1,
+      behavior: (row['Behavior'] || '').toString().trim(),
+      feedingOn: (row['Feeding On'] || '').toString().trim(),
       mediaLink: (row['Media Link'] || '').toString().trim(),
       notes: (row['Notes'] || '').toString().trim(),
       timestamp: row['Timestamp'] || ''
@@ -366,10 +384,13 @@
       var thumbHtml = thumb
         ? '<img class="entry-thumb" src="' + escapeHtml(thumb) + '" alt="" onerror="this.style.display=\'none\'">'
         : '';
+      var behaviorText = obs.behavior || '';
+      if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorText += ' on ' + obs.feedingOn;
       return '<div class="entry-card">' +
         '<div class="entry-date">' + escapeHtml(formatDate(obs.date)) + '<br>' + escapeHtml(obs.time) + '</div>' +
         '<div class="entry-info">' +
           '<div class="entry-species">' + escapeHtml(obs.species) + '</div>' +
+          (behaviorText ? '<div class="entry-behavior">' + escapeHtml(behaviorText) + '</div>' : '') +
           (obs.notes ? '<div class="entry-notes">' + escapeHtml(obs.notes) + '</div>' : '') +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px">' +
@@ -384,11 +405,17 @@
 
   function updateSpeciesDatalist() {
     var speciesSet = {};
+    var feedingSet = {};
     state.observations.forEach(function (obs) {
       if (obs.species) speciesSet[obs.species] = true;
+      if (obs.feedingOn) feedingSet[obs.feedingOn] = true;
     });
     var list = document.getElementById('species-list');
     list.innerHTML = Object.keys(speciesSet).sort().map(function (s) {
+      return '<option value="' + escapeHtml(s) + '">';
+    }).join('');
+    var feedList = document.getElementById('feeding-list');
+    feedList.innerHTML = Object.keys(feedingSet).sort().map(function (s) {
       return '<option value="' + escapeHtml(s) + '">';
     }).join('');
   }
@@ -722,7 +749,7 @@
     var sorted = state.observations.slice().reverse();
 
     if (!sorted.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No observations recorded</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="table-empty">No observations recorded</td></tr>';
       return;
     }
 
@@ -730,11 +757,14 @@
       var mediaCell = obs.mediaLink
         ? '<a href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">View</a>'
         : '—';
+      var behaviorCell = obs.behavior || '—';
+      if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorCell += ' on ' + obs.feedingOn;
       return '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
         '<td><strong>' + escapeHtml(obs.species) + '</strong></td>' +
         '<td>' + obs.count + '</td>' +
+        '<td>' + escapeHtml(behaviorCell) + '</td>' +
         '<td>' + mediaCell + '</td>' +
         '<td title="' + escapeHtml(obs.notes) + '">' + escapeHtml(obs.notes || '—') + '</td>' +
       '</tr>';

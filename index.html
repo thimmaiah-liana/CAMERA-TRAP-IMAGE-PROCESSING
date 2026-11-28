@@ -72,6 +72,23 @@
                             <input type="number" id="obs-count" min="1" value="1" required>
                         </div>
                     </div>
+                    <div class="form-row">
+                        <div class="form-group flex-2">
+                            <label for="obs-behavior">Behavior</label>
+                            <select id="obs-behavior">
+                                <option value="">— Select —</option>
+                                <option value="Feeding">Feeding</option>
+                                <option value="Fighting">Fighting</option>
+                                <option value="Basking">Basking</option>
+                                <option value="Roosting">Roosting</option>
+                            </select>
+                        </div>
+                        <div class="form-group flex-2" id="feeding-on-group" hidden>
+                            <label for="obs-feeding-on">Feeding on</label>
+                            <input type="text" id="obs-feeding-on" list="feeding-list" placeholder="e.g. Insects, Fruit, Nectar" autocomplete="off">
+                            <datalist id="feeding-list"></datalist>
+                        </div>
+                    </div>
                     <div class="form-group">
                         <label for="obs-media">Image / Video Link</label>
                         <input type="url" id="obs-media" placeholder="Paste Google Drive or direct image URL">
@@ -165,6 +182,7 @@
                                         <th>Time</th>
                                         <th>Species</th>
                                         <th>Count</th>
+                                        <th>Behavior</th>
                                         <th>Media</th>
                                         <th>Notes</th>
                                     </tr>
