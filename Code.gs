@@ -57,6 +57,7 @@ function getProjects() {
 function createProject(name) {
   if (!name || !name.trim()) return {status: 'error', message: 'Project name is required'};
   name = name.trim();
+  if (/['\*\?\/\\\[\]]/.test(name)) return {status: 'error', message: 'Name cannot contain \' * ? / \\ [ ]'};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (ss.getSheetByName(name)) return {status: 'error', message: 'Project already exists'};
 

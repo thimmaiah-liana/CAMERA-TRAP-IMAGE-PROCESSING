@@ -1034,6 +1034,7 @@ textarea { resize: vertical; }
 }
 
 @media (max-width: 640px) {
+    .project-bar { top: 50px; }
     .project-grid { grid-template-columns: 1fr; }
     .new-project-row { flex-direction: column; }
     .new-project-row .url-input { width: 100%; }

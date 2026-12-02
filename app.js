@@ -50,6 +50,7 @@
     'function createProject(name) {',
     '  if (!name || !name.trim()) return {status: "error", message: "Project name is required"};',
     '  name = name.trim();',
+    '  if (/[\'\\*\\?\\/\\\\\\[\\]]/.test(name)) return {status: "error", message: "Name cannot contain \' * ? / \\\\ [ ]"};',
     '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
     '  if (ss.getSheetByName(name)) return {status: "error", message: "Project already exists"};',
     '  var sheet = ss.insertSheet(name);',
@@ -129,6 +130,8 @@
     if (!state.scriptUrl) {
       showView('settings');
     } else {
+      showView('projects');
+      document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
       fetchProjects().then(function () {
         if (state.currentProject && state.projects.some(function (p) { return p.name === state.currentProject; })) {
           selectProject(state.currentProject);
@@ -193,13 +196,16 @@
       try { localStorage.removeItem(PROJECT_KEY); } catch (e) {}
       state.observations = [];
       state.dataFetched = false;
-      fetchProjects().then(function () { showView('projects'); });
+      fetchProjects()
+        .then(function () { showView('projects'); })
+        .catch(function (err) { toast('Failed to load projects: ' + err.message, 'error'); });
     });
 
     document.getElementById('create-project-btn').addEventListener('click', function () {
       var input = document.getElementById('new-project-name');
       var name = input.value.trim();
       if (!name) { toast('Please enter a project name', 'error'); return; }
+      if (/['\*\?\/\\\[\]]/.test(name)) { toast('Name cannot contain \' * ? / \\ [ ]', 'error'); return; }
 
       var btn = document.getElementById('create-project-btn');
       btn.disabled = true;
@@ -246,6 +252,13 @@
         document.getElementById('create-project-btn').click();
       }
     });
+
+    document.getElementById('project-grid').addEventListener('click', function (e) {
+      var card = e.target.closest('.project-card');
+      if (!card) return;
+      var name = card.getAttribute('data-project');
+      if (name) selectProject(name);
+    });
   }
 
   function selectProject(name) {
@@ -254,7 +267,9 @@
     state.observations = [];
     state.dataFetched = false;
     showView('entry');
-    fetchData();
+    fetchData().catch(function (err) {
+      toast('Failed to load data: ' + err.message, 'error');
+    });
   }
 
   function renderProjectGrid() {
@@ -274,13 +289,6 @@
     }).join('');
 
     grid.innerHTML = html;
-
-    grid.addEventListener('click', function (e) {
-      var card = e.target.closest('.project-card');
-      if (!card) return;
-      var name = card.getAttribute('data-project');
-      if (name) selectProject(name);
-    });
   }
 
   // ===== Form =====
@@ -391,20 +399,26 @@
     document.getElementById('script-code').textContent = APPS_SCRIPT_CODE;
 
     document.getElementById('copy-script-btn').addEventListener('click', function () {
-      try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(APPS_SCRIPT_CODE).then(function () {
           toast('Script copied to clipboard');
+        }).catch(function () {
+          selectScriptCode();
         });
-      } catch (e) {
-        var pre = document.getElementById('script-code');
-        var range = document.createRange();
-        range.selectNodeContents(pre);
-        var sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-        toast('Select all and copy manually');
+      } else {
+        selectScriptCode();
       }
     });
+
+    function selectScriptCode() {
+      var pre = document.getElementById('script-code');
+      var range = document.createRange();
+      range.selectNodeContents(pre);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      toast('Select all and copy manually');
+    }
 
     var urlInput = document.getElementById('script-url-input');
     if (state.scriptUrl) urlInput.value = state.scriptUrl;
@@ -438,6 +452,8 @@
       fetchData().then(function () {
         renderReports();
         toast('Data refreshed');
+      }).catch(function (err) {
+        toast('Failed to refresh: ' + err.message, 'error');
       });
     });
   }
@@ -543,12 +559,9 @@
   function updateRecentEntries() {
     var container = document.getElementById('recent-entries');
     var countEl = document.getElementById('entry-count');
-    var emptyEl = document.getElementById('entries-empty');
 
     if (!state.observations.length) {
-      container.innerHTML = '';
-      container.appendChild(emptyEl);
-      emptyEl.hidden = false;
+      container.innerHTML = '<div class="empty-state"><p>No observations recorded yet</p></div>';
       if (countEl) countEl.textContent = '';
       return;
     }
