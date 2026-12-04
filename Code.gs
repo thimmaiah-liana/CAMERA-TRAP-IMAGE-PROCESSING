@@ -51,6 +51,35 @@ function respond(data) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function getProjectsSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('_PROJECTS');
+  if (!sheet) {
+    sheet = ss.insertSheet('_PROJECTS', 0);
+    sheet.appendRow(['Project Name', 'Created Date', 'Status']);
+    sheet.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function syncProjectsList(projects) {
+  var sheet = getProjectsSheet();
+  var last = sheet.getLastRow();
+  var existing = {};
+  if (last > 1) {
+    var data = sheet.getRange(2, 1, last - 1, 1).getValues();
+    for (var i = 0; i < data.length; i++) {
+      if (data[i][0]) existing[data[i][0]] = true;
+    }
+  }
+  for (var i = 0; i < projects.length; i++) {
+    if (!existing[projects[i].name]) {
+      sheet.appendRow([projects[i].name, new Date().toISOString().split('T')[0], 'Active']);
+    }
+  }
+}
+
 function getProjects() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheets = ss.getSheets();
@@ -61,6 +90,7 @@ function getProjects() {
     var rows = Math.max(0, sheets[i].getLastRow() - 1);
     projects.push({name: name, entries: rows});
   }
+  syncProjectsList(projects);
   return {status: 'success', projects: projects};
 }
 
@@ -75,6 +105,9 @@ function createProject(name) {
   sheet.appendRow(HEADERS);
   sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");
   sheet.setFrozenRows(1);
+
+  var projSheet = getProjectsSheet();
+  projSheet.appendRow([name, new Date().toISOString().split('T')[0], 'Active']);
 
   return {status: 'success', message: 'Project created'};
 }
