@@ -574,7 +574,14 @@ textarea { resize: vertical; }
 
 /* ===== Data Table ===== */
 
-.table-section .section-title { margin-bottom: 12px; }
+.table-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+}
+
+.table-section .section-title { margin-bottom: 0; }
 
 .table-wrap {
     overflow-x: auto;
@@ -1038,7 +1045,7 @@ textarea { resize: vertical; }
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 16px;
-    margin: 0 0 16px;
+    margin: 0;
 }
 
 .location-fieldset legend {

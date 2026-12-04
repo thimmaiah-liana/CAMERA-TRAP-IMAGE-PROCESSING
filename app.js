@@ -414,6 +414,19 @@
       return;
     }
 
+    if (gpsActive && data.latitude) {
+      var lat = parseFloat(data.latitude);
+      var lng = parseFloat(data.longitude);
+      if (isNaN(lat) || lat < -90 || lat > 90) {
+        toast('Latitude must be between -90 and 90', 'error');
+        return;
+      }
+      if (isNaN(lng) || lng < -180 || lng > 180) {
+        toast('Longitude must be between -180 and 180', 'error');
+        return;
+      }
+    }
+
     var btn = document.getElementById('submit-btn');
     btn.disabled = true;
     btn.querySelector('.btn-text').hidden = true;
@@ -427,11 +440,15 @@
         document.getElementById('obs-behavior').value = '';
         document.getElementById('obs-feeding-on').value = '';
         document.getElementById('feeding-on-group').hidden = true;
+        document.getElementById('obs-lat').value = '';
+        document.getElementById('obs-lng').value = '';
+        document.getElementById('obs-location-name').value = '';
         document.getElementById('obs-media').value = '';
         document.getElementById('obs-notes').value = '';
         document.getElementById('media-preview').hidden = true;
         document.querySelectorAll('[data-custom-field]').forEach(function (input) { input.value = ''; });
         setDefaultDateTime();
+        document.getElementById('obs-species').focus();
         state.dataFetched = false;
         return fetchData();
       })
@@ -483,6 +500,8 @@
         toast('Failed to refresh: ' + err.message, 'error');
       });
     });
+
+    document.getElementById('export-csv-btn').addEventListener('click', exportCSV);
   }
 
   function showUrlHint(msg, type) {
@@ -656,6 +675,20 @@
     }).join('');
   }
 
+  // ===== Lazy Chart.js Loading =====
+  var chartJsLoaded = typeof Chart !== 'undefined';
+  var chartJsLoading = false;
+  function loadChartJs(callback) {
+    if (chartJsLoaded) { callback(); return; }
+    if (chartJsLoading) { setTimeout(function () { loadChartJs(callback); }, 100); return; }
+    chartJsLoading = true;
+    var script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+    script.onload = function () { chartJsLoaded = true; chartJsLoading = false; callback(); };
+    script.onerror = function () { chartJsLoading = false; toast('Failed to load charts library', 'error'); };
+    document.head.appendChild(script);
+  }
+
   // ===== Reports =====
   function renderReports() {
     var loadingEl = document.getElementById('reports-loading');
@@ -681,11 +714,13 @@
     contentEl.hidden = false;
 
     renderKPIs();
-    renderSpeciesChart();
-    renderActivityChart();
-    renderTimelineChart();
-    renderGallery();
     renderDataTable();
+    renderGallery();
+    loadChartJs(function () {
+      renderSpeciesChart();
+      renderActivityChart();
+      renderTimelineChart();
+    });
   }
 
   function renderKPIs() {
@@ -981,11 +1016,20 @@
   }
 
   function renderDataTable() {
+    var thead = document.getElementById('data-thead');
     var tbody = document.getElementById('data-tbody');
     var sorted = state.observations.slice().reverse();
 
+    var columns = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Location', 'Media', 'Notes'];
+    state.customFields.forEach(function (f) { columns.push(f); });
+    var colCount = columns.length;
+
+    thead.innerHTML = '<tr>' + columns.map(function (c) {
+      return '<th>' + escapeHtml(c) + '</th>';
+    }).join('') + '</tr>';
+
     if (!sorted.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="table-empty">No observations recorded</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="table-empty">No observations recorded</td></tr>';
       return;
     }
 
@@ -995,16 +1039,61 @@
         : '—';
       var behaviorCell = obs.behavior || '—';
       if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorCell += ' on ' + obs.feedingOn;
-      return '<tr>' +
+      var locCell = obs.locationName || (obs.latitude && obs.longitude ? obs.latitude + ', ' + obs.longitude : '—');
+      var row = '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
         '<td><strong>' + escapeHtml(obs.species) + '</strong></td>' +
         '<td>' + obs.count + '</td>' +
         '<td>' + escapeHtml(behaviorCell) + '</td>' +
+        '<td>' + escapeHtml(locCell) + '</td>' +
         '<td>' + mediaCell + '</td>' +
-        '<td title="' + escapeHtml(obs.notes) + '">' + escapeHtml(obs.notes || '—') + '</td>' +
-      '</tr>';
+        '<td title="' + escapeHtml(obs.notes) + '">' + escapeHtml(obs.notes || '—') + '</td>';
+      state.customFields.forEach(function (f) {
+        row += '<td>' + escapeHtml(obs.custom[f] || '—') + '</td>';
+      });
+      row += '</tr>';
+      return row;
     }).join('');
+  }
+
+  function exportCSV() {
+    if (!state.observations.length) { toast('No data to export', 'error'); return; }
+
+    var headers = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Feeding On', 'Latitude', 'Longitude', 'Location Name', 'Media Link', 'Notes'];
+    state.customFields.forEach(function (f) { headers.push(f); });
+
+    var rows = [headers.join(',')];
+    state.observations.forEach(function (obs) {
+      var row = [
+        csvCell(obs.date), csvCell(obs.time), csvCell(obs.species),
+        obs.count, csvCell(obs.behavior), csvCell(obs.feedingOn),
+        csvCell(obs.latitude), csvCell(obs.longitude), csvCell(obs.locationName),
+        csvCell(obs.mediaLink), csvCell(obs.notes)
+      ];
+      state.customFields.forEach(function (f) { row.push(csvCell(obs.custom[f] || '')); });
+      rows.push(row.join(','));
+    });
+
+    var blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = (state.currentProject || 'snapwild') + '_export.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('CSV exported', 'success');
+  }
+
+  function csvCell(val) {
+    if (!val) return '';
+    var s = String(val);
+    if (s.indexOf(',') > -1 || s.indexOf('"') > -1 || s.indexOf('\n') > -1) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
   }
 
   // ===== Utilities =====
@@ -1053,8 +1142,10 @@
     };
   }
 
+  var toastTimer = null;
   function toast(msg, type) {
     var el = document.getElementById('toast');
+    if (toastTimer) clearTimeout(toastTimer);
     el.textContent = msg;
     el.className = 'toast' + (type ? ' toast-' + type : '');
     el.hidden = false;
@@ -1063,9 +1154,10 @@
       el.classList.add('show');
     });
 
-    setTimeout(function () {
+    toastTimer = setTimeout(function () {
       el.classList.remove('show');
       setTimeout(function () { el.hidden = true; }, 200);
+      toastTimer = null;
     }, 3000);
   }
 
