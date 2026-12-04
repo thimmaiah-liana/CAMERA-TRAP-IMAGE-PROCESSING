@@ -1,14 +1,15 @@
-var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Media Link", "Notes", "Timestamp"];
+var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Latitude", "Longitude", "Location Name", "Media Link", "Notes", "Timestamp"];
 
 function doGet(e) {
   try {
     var action = (e.parameter && e.parameter.action) || 'projects';
-
     switch (action) {
       case 'projects':
         return respond(getProjects());
       case 'read':
         return respond(readProject(e.parameter.project));
+      case 'fields':
+        return respond(getFields(e.parameter.project));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -21,12 +22,15 @@ function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
     var action = d.action || 'add';
-
     switch (action) {
       case 'add':
         return respond(addEntry(d));
       case 'createProject':
         return respond(createProject(d.name));
+      case 'addField':
+        return respond(addField(d.project, d.fieldName));
+      case 'removeField':
+        return respond(removeField(d.project, d.fieldName));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -69,13 +73,89 @@ function createProject(name) {
   return {status: 'success', message: 'Project created'};
 }
 
+function getFields(project) {
+  if (!project) return {status: 'error', message: 'Project name is required'};
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(project);
+  if (!sheet) return {status: 'error', message: 'Project not found'};
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol === 0) return {status: 'success', customFields: []};
+
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var custom = [];
+  for (var i = 0; i < headers.length; i++) {
+    if (HEADERS.indexOf(headers[i]) === -1 && headers[i] !== '') {
+      custom.push(headers[i]);
+    }
+  }
+  return {status: 'success', customFields: custom};
+}
+
+function addField(project, fieldName) {
+  if (!project) return {status: 'error', message: 'Project is required'};
+  if (!fieldName || !fieldName.trim()) return {status: 'error', message: 'Field name is required'};
+  fieldName = fieldName.trim();
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(project);
+  if (!sheet) return {status: 'error', message: 'Project not found'};
+
+  var lastCol = sheet.getLastColumn();
+  var headers = lastCol > 0 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
+
+  for (var i = 0; i < headers.length; i++) {
+    if (headers[i].toString().toLowerCase() === fieldName.toLowerCase()) {
+      return {status: 'error', message: 'Field "' + fieldName + '" already exists'};
+    }
+  }
+
+  var newCol = lastCol + 1;
+  sheet.getRange(1, newCol).setValue(fieldName).setFontWeight("bold");
+  return {status: 'success', message: 'Field added'};
+}
+
+function removeField(project, fieldName) {
+  if (!project) return {status: 'error', message: 'Project is required'};
+  if (!fieldName) return {status: 'error', message: 'Field name is required'};
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(project);
+  if (!sheet) return {status: 'error', message: 'Project not found'};
+
+  if (HEADERS.indexOf(fieldName) !== -1) {
+    return {status: 'error', message: 'Cannot remove a standard field'};
+  }
+
+  var lastCol = sheet.getLastColumn();
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  for (var i = 0; i < headers.length; i++) {
+    if (headers[i] === fieldName) {
+      sheet.deleteColumn(i + 1);
+      return {status: 'success', message: 'Field removed'};
+    }
+  }
+  return {status: 'error', message: 'Field not found'};
+}
+
 function readProject(project) {
   if (!project) return {status: 'error', message: 'Project name is required'};
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(project);
   if (!sheet) return {status: 'error', message: 'Project not found'};
 
-  if (sheet.getLastRow() <= 1) return {status: 'success', data: []};
+  var lastCol = sheet.getLastColumn();
+  if (lastCol === 0) return {status: 'success', data: [], customFields: []};
+
+  var allHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var custom = [];
+  for (var i = 0; i < allHeaders.length; i++) {
+    if (HEADERS.indexOf(allHeaders[i]) === -1 && allHeaders[i] !== '') {
+      custom.push(allHeaders[i]);
+    }
+  }
+
+  if (sheet.getLastRow() <= 1) return {status: 'success', data: [], customFields: custom};
 
   var data = sheet.getDataRange().getValues();
   var headers = data[0];
@@ -93,7 +173,7 @@ function readProject(project) {
     }
     rows.push(row);
   }
-  return {status: 'success', data: rows};
+  return {status: 'success', data: rows, customFields: custom};
 }
 
 function addEntry(d) {
@@ -107,17 +187,30 @@ function addEntry(d) {
     sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");
   }
 
-  sheet.appendRow([
-    d.date || "",
-    d.time || "",
-    d.species || "",
-    parseInt(d.count) || 1,
-    d.behavior || "",
-    d.feedingOn || "",
-    d.mediaLink || "",
-    d.notes || "",
-    new Date().toISOString()
-  ]);
+  var lastCol = sheet.getLastColumn();
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
 
+  var rowData = [];
+  for (var i = 0; i < headers.length; i++) {
+    var h = headers[i];
+    if (h === 'Date') rowData.push(d.date || '');
+    else if (h === 'Time') rowData.push(d.time || '');
+    else if (h === 'Species') rowData.push(d.species || '');
+    else if (h === 'Count') rowData.push(parseInt(d.count) || 1);
+    else if (h === 'Behavior') rowData.push(d.behavior || '');
+    else if (h === 'Feeding On') rowData.push(d.feedingOn || '');
+    else if (h === 'Latitude') rowData.push(d.latitude || '');
+    else if (h === 'Longitude') rowData.push(d.longitude || '');
+    else if (h === 'Location Name') rowData.push(d.locationName || '');
+    else if (h === 'Media Link') rowData.push(d.mediaLink || '');
+    else if (h === 'Notes') rowData.push(d.notes || '');
+    else if (h === 'Timestamp') rowData.push(new Date().toISOString());
+    else {
+      var val = (d.customFields && d.customFields[h]) || '';
+      rowData.push(val);
+    }
+  }
+
+  sheet.appendRow(rowData);
   return {status: 'success', message: 'Entry added'};
 }

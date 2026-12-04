@@ -1033,9 +1033,181 @@ textarea { resize: vertical; }
     background: var(--surface-alt);
 }
 
+/* ===== Location Fieldset ===== */
+.location-fieldset {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin: 0 0 16px;
+}
+
+.location-fieldset legend {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 600;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    padding: 0 6px;
+}
+
+.location-toggle {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 12px;
+    background: var(--surface-alt);
+    border-radius: var(--radius-sm);
+    padding: 3px;
+}
+
+.toggle-btn {
+    flex: 1;
+    padding: 6px 12px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.toggle-btn.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+}
+
+.btn-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+    align-self: flex-end;
+    transition: background 0.15s;
+}
+
+.btn-icon:hover {
+    background: var(--primary-light);
+}
+
+.btn-icon svg {
+    width: 18px;
+    height: 18px;
+}
+
+/* ===== Custom Fields Panel ===== */
+.fields-panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin: 0 auto 20px;
+    max-width: 540px;
+    box-shadow: var(--shadow-lg);
+}
+
+.fields-panel-inner {
+    padding: 16px 20px;
+}
+
+.fields-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.fields-panel-header h3 {
+    font-family: 'Space Grotesk', sans-serif;
+    font-size: 1rem;
+    margin: 0;
+}
+
+.fields-hint {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin: 0 0 12px;
+}
+
+.fields-list {
+    margin-bottom: 12px;
+}
+
+.fields-empty {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    text-align: center;
+    padding: 12px 0;
+}
+
+.field-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    background: var(--surface-alt);
+    border-radius: var(--radius-sm);
+    margin-bottom: 6px;
+    font-size: 0.9rem;
+}
+
+.btn-remove-field {
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font-size: 1.2rem;
+    cursor: pointer;
+    padding: 0 4px;
+    line-height: 1;
+}
+
+.btn-remove-field:hover {
+    color: var(--error);
+}
+
+.fields-add-row {
+    display: flex;
+    gap: 8px;
+}
+
+.fields-add-row input {
+    flex: 1;
+}
+
+.btn-sm {
+    padding: 6px 14px;
+    font-size: 0.82rem;
+}
+
+.label-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+.entry-location {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.entry-location::before {
+    content: '\1F4CD';
+    font-size: 0.75rem;
+}
+
 @media (max-width: 640px) {
     .project-bar { top: 50px; }
     .project-grid { grid-template-columns: 1fr; }
     .new-project-row { flex-direction: column; }
     .new-project-row .url-input { width: 100%; }
+    .location-fieldset { padding: 12px; }
 }

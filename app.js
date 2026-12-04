@@ -4,109 +4,13 @@
   var STORAGE_KEY = 'camtrap_script_url';
   var PROJECT_KEY = 'camtrap_project';
 
-  var APPS_SCRIPT_CODE = [
-    'var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Media Link", "Notes", "Timestamp"];',
-    '',
-    'function doGet(e) {',
-    '  try {',
-    '    var action = (e.parameter && e.parameter.action) || "projects";',
-    '    switch (action) {',
-    '      case "projects": return respond(getProjects());',
-    '      case "read": return respond(readProject(e.parameter.project));',
-    '      default: return respond({status: "error", message: "Unknown action"});',
-    '    }',
-    '  } catch (err) { return respond({status: "error", message: err.toString()}); }',
-    '}',
-    '',
-    'function doPost(e) {',
-    '  try {',
-    '    var d = JSON.parse(e.postData.contents);',
-    '    var action = d.action || "add";',
-    '    switch (action) {',
-    '      case "add": return respond(addEntry(d));',
-    '      case "createProject": return respond(createProject(d.name));',
-    '      default: return respond({status: "error", message: "Unknown action"});',
-    '    }',
-    '  } catch (err) { return respond({status: "error", message: err.toString()}); }',
-    '}',
-    '',
-    'function respond(data) {',
-    '  return ContentService.createTextOutput(JSON.stringify(data))',
-    '    .setMimeType(ContentService.MimeType.JSON);',
-    '}',
-    '',
-    'function getProjects() {',
-    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
-    '  var sheets = ss.getSheets();',
-    '  var projects = [];',
-    '  for (var i = 0; i < sheets.length; i++) {',
-    '    var name = sheets[i].getName();',
-    '    if (name.charAt(0) === "_") continue;',
-    '    projects.push({name: name, entries: Math.max(0, sheets[i].getLastRow() - 1)});',
-    '  }',
-    '  return {status: "success", projects: projects};',
-    '}',
-    '',
-    'function createProject(name) {',
-    '  if (!name || !name.trim()) return {status: "error", message: "Project name is required"};',
-    '  name = name.trim();',
-    '  if (/[\'\\*\\?\\/\\\\\\[\\]]/.test(name)) return {status: "error", message: "Name cannot contain \' * ? / \\\\ [ ]"};',
-    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
-    '  if (ss.getSheetByName(name)) return {status: "error", message: "Project already exists"};',
-    '  var sheet = ss.insertSheet(name);',
-    '  sheet.appendRow(HEADERS);',
-    '  sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
-    '  sheet.setFrozenRows(1);',
-    '  return {status: "success", message: "Project created"};',
-    '}',
-    '',
-    'function readProject(project) {',
-    '  if (!project) return {status: "error", message: "Project name is required"};',
-    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
-    '  var sheet = ss.getSheetByName(project);',
-    '  if (!sheet) return {status: "error", message: "Project not found"};',
-    '  if (sheet.getLastRow() <= 1) return {status: "success", data: []};',
-    '  var data = sheet.getDataRange().getValues();',
-    '  var headers = data[0];',
-    '  var rows = [];',
-    '  for (var i = 1; i < data.length; i++) {',
-    '    if (!data[i][0] && !data[i][2]) continue;',
-    '    var row = {};',
-    '    for (var j = 0; j < headers.length; j++) {',
-    '      var val = data[i][j];',
-    '      if (val instanceof Date) {',
-    '        row[headers[j]] = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd\'T\'HH:mm:ss");',
-    '      } else { row[headers[j]] = val; }',
-    '    }',
-    '    rows.push(row);',
-    '  }',
-    '  return {status: "success", data: rows};',
-    '}',
-    '',
-    'function addEntry(d) {',
-    '  if (!d.project) return {status: "error", message: "Project is required"};',
-    '  var ss = SpreadsheetApp.getActiveSpreadsheet();',
-    '  var sheet = ss.getSheetByName(d.project);',
-    '  if (!sheet) return {status: "error", message: "Project not found"};',
-    '  if (sheet.getLastRow() === 0) {',
-    '    sheet.appendRow(HEADERS);',
-    '    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");',
-    '  }',
-    '  sheet.appendRow([',
-    '    d.date || "", d.time || "", d.species || "", parseInt(d.count) || 1,',
-    '    d.behavior || "", d.feedingOn || "", d.mediaLink || "", d.notes || "",',
-    '    new Date().toISOString()',
-    '  ]);',
-    '  return {status: "success", message: "Entry added"};',
-    '}'
-  ].join('\n');
-
   // ===== State =====
   var state = {
     scriptUrl: '',
     currentProject: '',
     projects: [],
     observations: [],
+    customFields: [],
     currentView: 'projects',
     loading: false,
     dataFetched: false
@@ -125,6 +29,8 @@
     setupForm();
     setupSettings();
     setupProjectPicker();
+    setupLocation();
+    setupCustomFields();
     setDefaultDateTime();
 
     if (!state.scriptUrl) {
@@ -261,13 +167,146 @@
     });
   }
 
+  // ===== Location Toggle =====
+  function setupLocation() {
+    var gpsBtn = document.getElementById('loc-toggle-gps');
+    var nameBtn = document.getElementById('loc-toggle-name');
+    var gpsFields = document.getElementById('loc-gps-fields');
+    var nameField = document.getElementById('loc-name-field');
+
+    gpsBtn.addEventListener('click', function () {
+      gpsBtn.classList.add('active');
+      nameBtn.classList.remove('active');
+      gpsFields.hidden = false;
+      nameField.hidden = true;
+    });
+
+    nameBtn.addEventListener('click', function () {
+      nameBtn.classList.add('active');
+      gpsBtn.classList.remove('active');
+      nameField.hidden = false;
+      gpsFields.hidden = true;
+    });
+
+    document.getElementById('get-gps-btn').addEventListener('click', function () {
+      if (!navigator.geolocation) { toast('GPS not available', 'error'); return; }
+      toast('Getting location...');
+      navigator.geolocation.getCurrentPosition(function (pos) {
+        document.getElementById('obs-lat').value = pos.coords.latitude.toFixed(6);
+        document.getElementById('obs-lng').value = pos.coords.longitude.toFixed(6);
+        toast('Location set', 'success');
+      }, function () {
+        toast('Could not get location', 'error');
+      }, { enableHighAccuracy: true, timeout: 10000 });
+    });
+  }
+
+  // ===== Custom Fields =====
+  function setupCustomFields() {
+    document.getElementById('manage-fields-btn').addEventListener('click', function () {
+      var panel = document.getElementById('fields-panel');
+      panel.hidden = !panel.hidden;
+      if (!panel.hidden) renderFieldsList();
+    });
+
+    document.getElementById('close-fields-btn').addEventListener('click', function () {
+      document.getElementById('fields-panel').hidden = true;
+    });
+
+    document.getElementById('add-field-btn').addEventListener('click', function () {
+      var input = document.getElementById('new-field-name');
+      var name = input.value.trim();
+      if (!name) { toast('Please enter a field name', 'error'); return; }
+
+      var btn = document.getElementById('add-field-btn');
+      btn.disabled = true;
+
+      fetch(state.scriptUrl, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'addField', project: state.currentProject, fieldName: name })
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (result) {
+          if (result.status === 'error') throw new Error(result.message);
+          toast('Field "' + name + '" added', 'success');
+          input.value = '';
+          state.customFields.push(name);
+          renderFieldsList();
+          renderCustomFieldInputs();
+        })
+        .catch(function (err) { toast('Failed: ' + err.message, 'error'); })
+        .finally(function () { btn.disabled = false; });
+    });
+
+    document.getElementById('new-field-name').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('add-field-btn').click();
+      }
+    });
+  }
+
+  function renderFieldsList() {
+    var list = document.getElementById('fields-list');
+    if (!state.customFields.length) {
+      list.innerHTML = '<p class="fields-empty">No custom fields yet</p>';
+      return;
+    }
+    list.innerHTML = state.customFields.map(function (f) {
+      return '<div class="field-item">' +
+        '<span>' + escapeHtml(f) + '</span>' +
+        '<button type="button" class="btn-remove-field" data-field="' + escapeHtml(f) + '" title="Remove field">&times;</button>' +
+      '</div>';
+    }).join('');
+
+    list.querySelectorAll('.btn-remove-field').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var fieldName = btn.getAttribute('data-field');
+        if (!confirm('Remove field "' + fieldName + '"? This will delete the column and its data from the sheet.')) return;
+        btn.disabled = true;
+        fetch(state.scriptUrl, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'removeField', project: state.currentProject, fieldName: fieldName })
+        })
+          .then(function (res) { return res.json(); })
+          .then(function (result) {
+            if (result.status === 'error') throw new Error(result.message);
+            toast('Field removed', 'success');
+            state.customFields = state.customFields.filter(function (f) { return f !== fieldName; });
+            renderFieldsList();
+            renderCustomFieldInputs();
+          })
+          .catch(function (err) { toast('Failed: ' + err.message, 'error'); })
+          .finally(function () { btn.disabled = false; });
+      });
+    });
+  }
+
+  function renderCustomFieldInputs() {
+    var container = document.getElementById('custom-fields-container');
+    if (!state.customFields.length) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = state.customFields.map(function (f) {
+      var id = 'custom-' + f.replace(/[^a-zA-Z0-9]/g, '_');
+      return '<div class="form-group">' +
+        '<label for="' + id + '">' + escapeHtml(f) + ' <span class="label-hint">(custom)</span></label>' +
+        '<input type="text" id="' + id + '" data-custom-field="' + escapeHtml(f) + '">' +
+      '</div>';
+    }).join('');
+  }
+
   function selectProject(name) {
     state.currentProject = name;
     try { localStorage.setItem(PROJECT_KEY, name); } catch (e) {}
     state.observations = [];
+    state.customFields = [];
     state.dataFetched = false;
     showView('entry');
-    fetchData().catch(function (err) {
+    fetchData().then(function () {
+      renderCustomFieldInputs();
+    }).catch(function (err) {
       toast('Failed to load data: ' + err.message, 'error');
     });
   }
@@ -346,6 +385,7 @@
 
     var behaviorVal = document.getElementById('obs-behavior').value;
     var feedingOnVal = document.getElementById('obs-feeding-on').value.trim();
+    var gpsActive = document.getElementById('loc-toggle-gps').classList.contains('active');
     var data = {
       action: 'add',
       project: state.currentProject,
@@ -355,9 +395,19 @@
       count: document.getElementById('obs-count').value,
       behavior: behaviorVal,
       feedingOn: behaviorVal === 'Feeding' ? feedingOnVal : '',
+      latitude: gpsActive ? document.getElementById('obs-lat').value : '',
+      longitude: gpsActive ? document.getElementById('obs-lng').value : '',
+      locationName: gpsActive ? '' : document.getElementById('obs-location-name').value.trim(),
       mediaLink: document.getElementById('obs-media').value.trim(),
       notes: document.getElementById('obs-notes').value.trim()
     };
+
+    var customFieldData = {};
+    document.querySelectorAll('[data-custom-field]').forEach(function (input) {
+      var fieldName = input.getAttribute('data-custom-field');
+      customFieldData[fieldName] = input.value.trim();
+    });
+    if (Object.keys(customFieldData).length) data.customFields = customFieldData;
 
     if (!data.date || !data.time || !data.species) {
       toast('Please fill in date, time, and species', 'error');
@@ -380,6 +430,7 @@
         document.getElementById('obs-media').value = '';
         document.getElementById('obs-notes').value = '';
         document.getElementById('media-preview').hidden = true;
+        document.querySelectorAll('[data-custom-field]').forEach(function (input) { input.value = ''; });
         setDefaultDateTime();
         state.dataFetched = false;
         return fetchData();
@@ -396,30 +447,6 @@
 
   // ===== Settings =====
   function setupSettings() {
-    document.getElementById('script-code').textContent = APPS_SCRIPT_CODE;
-
-    document.getElementById('copy-script-btn').addEventListener('click', function () {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(APPS_SCRIPT_CODE).then(function () {
-          toast('Script copied to clipboard');
-        }).catch(function () {
-          selectScriptCode();
-        });
-      } else {
-        selectScriptCode();
-      }
-    });
-
-    function selectScriptCode() {
-      var pre = document.getElementById('script-code');
-      var range = document.createRange();
-      range.selectNodeContents(pre);
-      var sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      toast('Select all and copy manually');
-    }
-
     var urlInput = document.getElementById('script-url-input');
     if (state.scriptUrl) urlInput.value = state.scriptUrl;
 
@@ -495,6 +522,7 @@
       .then(function (res) { return res.json(); })
       .then(function (result) {
         if (result.status === 'success') {
+          state.customFields = result.customFields || [];
           state.observations = (result.data || []).map(normalizeRow);
           state.dataFetched = true;
           updateRecentEntries();
@@ -542,17 +570,27 @@
       }
     }
 
-    return {
+    var normalized = {
       date: dateVal,
       time: timeVal,
       species: (row['Species'] || '').toString().trim(),
       count: parseInt(row['Count']) || 1,
       behavior: (row['Behavior'] || '').toString().trim(),
       feedingOn: (row['Feeding On'] || '').toString().trim(),
+      latitude: (row['Latitude'] || '').toString().trim(),
+      longitude: (row['Longitude'] || '').toString().trim(),
+      locationName: (row['Location Name'] || '').toString().trim(),
       mediaLink: (row['Media Link'] || '').toString().trim(),
       notes: (row['Notes'] || '').toString().trim(),
-      timestamp: row['Timestamp'] || ''
+      timestamp: row['Timestamp'] || '',
+      custom: {}
     };
+
+    state.customFields.forEach(function (f) {
+      normalized.custom[f] = (row[f] || '').toString().trim();
+    });
+
+    return normalized;
   }
 
   // ===== Recent Entries =====
@@ -576,11 +614,13 @@
         : '';
       var behaviorText = obs.behavior || '';
       if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorText += ' on ' + obs.feedingOn;
+      var locText = obs.locationName || (obs.latitude && obs.longitude ? obs.latitude + ', ' + obs.longitude : '');
       return '<div class="entry-card">' +
         '<div class="entry-date">' + escapeHtml(formatDate(obs.date)) + '<br>' + escapeHtml(obs.time) + '</div>' +
         '<div class="entry-info">' +
           '<div class="entry-species">' + escapeHtml(obs.species) + '</div>' +
           (behaviorText ? '<div class="entry-behavior">' + escapeHtml(behaviorText) + '</div>' : '') +
+          (locText ? '<div class="entry-location">' + escapeHtml(locText) + '</div>' : '') +
           (obs.notes ? '<div class="entry-notes">' + escapeHtml(obs.notes) + '</div>' : '') +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px">' +
@@ -596,9 +636,11 @@
   function updateSpeciesDatalist() {
     var speciesSet = {};
     var feedingSet = {};
+    var locationSet = {};
     state.observations.forEach(function (obs) {
       if (obs.species) speciesSet[obs.species] = true;
       if (obs.feedingOn) feedingSet[obs.feedingOn] = true;
+      if (obs.locationName) locationSet[obs.locationName] = true;
     });
     var list = document.getElementById('species-list');
     list.innerHTML = Object.keys(speciesSet).sort().map(function (s) {
@@ -606,6 +648,10 @@
     }).join('');
     var feedList = document.getElementById('feeding-list');
     feedList.innerHTML = Object.keys(feedingSet).sort().map(function (s) {
+      return '<option value="' + escapeHtml(s) + '">';
+    }).join('');
+    var locList = document.getElementById('location-list');
+    locList.innerHTML = Object.keys(locationSet).sort().map(function (s) {
       return '<option value="' + escapeHtml(s) + '">';
     }).join('');
   }
