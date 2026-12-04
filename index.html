@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SnapWild</title>
     <meta name="description" content="SnapWild — camera trap data management and wildlife observation tracker">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232D6A4F' stroke-width='2'><path d='M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z'/><circle cx='12' cy='13' r='4'/></svg>">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231B7A5A' stroke-width='2'><path d='M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z'/><circle cx='12' cy='13' r='4'/></svg>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
@@ -171,6 +171,10 @@
                             <input type="text" id="obs-location-name" list="location-list" placeholder="e.g. Waterhole A, Ridge Trail" autocomplete="off">
                             <datalist id="location-list"></datalist>
                         </div>
+                        <label class="retain-location">
+                            <input type="checkbox" id="retain-location-cb">
+                            Keep location for next entry
+                        </label>
                     </fieldset>
 
                     <div id="custom-fields-container"></div>
@@ -265,6 +269,10 @@
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                 Export CSV
                             </button>
+                        </div>
+                        <div class="table-toolbar">
+                            <input type="text" id="table-search" class="table-search" placeholder="Search observations...">
+                            <span class="table-row-count" id="table-row-count"></span>
                         </div>
                         <div class="table-wrap">
                             <table class="data-table" id="data-table">

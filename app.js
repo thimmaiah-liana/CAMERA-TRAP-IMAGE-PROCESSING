@@ -17,6 +17,9 @@
   };
 
   var charts = {};
+  var tableSortCol = null;
+  var tableSortAsc = true;
+  var tableSearchQuery = '';
 
   // ===== Init =====
   document.addEventListener('DOMContentLoaded', init);
@@ -435,14 +438,20 @@
     addEntry(data)
       .then(function () {
         toast('Observation added successfully', 'success');
+        var form = document.getElementById('entry-form');
+        form.classList.add('form-success');
+        setTimeout(function () { form.classList.remove('form-success'); }, 700);
         document.getElementById('obs-species').value = '';
         document.getElementById('obs-count').value = '1';
         document.getElementById('obs-behavior').value = '';
         document.getElementById('obs-feeding-on').value = '';
         document.getElementById('feeding-on-group').hidden = true;
-        document.getElementById('obs-lat').value = '';
-        document.getElementById('obs-lng').value = '';
-        document.getElementById('obs-location-name').value = '';
+        var retainLoc = document.getElementById('retain-location-cb').checked;
+        if (!retainLoc) {
+          document.getElementById('obs-lat').value = '';
+          document.getElementById('obs-lng').value = '';
+          document.getElementById('obs-location-name').value = '';
+        }
         document.getElementById('obs-media').value = '';
         document.getElementById('obs-notes').value = '';
         document.getElementById('media-preview').hidden = true;
@@ -502,6 +511,11 @@
     });
 
     document.getElementById('export-csv-btn').addEventListener('click', exportCSV);
+
+    document.getElementById('table-search').addEventListener('input', debounce(function (e) {
+      tableSearchQuery = e.target.value.trim().toLowerCase();
+      renderDataTable();
+    }, 200));
   }
 
   function showUrlHint(msg, type) {
@@ -1015,25 +1029,85 @@
     }).join('');
   }
 
+  function getObsText(obs) {
+    var parts = [obs.date, obs.time, obs.species, obs.behavior, obs.feedingOn, obs.locationName, obs.notes];
+    if (obs.latitude && obs.longitude) parts.push(obs.latitude + ', ' + obs.longitude);
+    state.customFields.forEach(function (f) { parts.push(obs.custom[f] || ''); });
+    return parts.join(' ').toLowerCase();
+  }
+
+  function getObsSortValue(obs, col) {
+    switch (col) {
+      case 'Date': return obs.date || '';
+      case 'Time': return obs.time || '';
+      case 'Species': return obs.species.toLowerCase();
+      case 'Count': return obs.count;
+      case 'Behavior': return (obs.behavior || '').toLowerCase();
+      case 'Location': return (obs.locationName || obs.latitude || '').toLowerCase();
+      case 'Notes': return (obs.notes || '').toLowerCase();
+      default: return (obs.custom[col] || '').toLowerCase();
+    }
+  }
+
   function renderDataTable() {
     var thead = document.getElementById('data-thead');
     var tbody = document.getElementById('data-tbody');
-    var sorted = state.observations.slice().reverse();
+    var rowCountEl = document.getElementById('table-row-count');
+
+    var rows = state.observations.slice().reverse();
+
+    if (tableSearchQuery) {
+      rows = rows.filter(function (obs) { return getObsText(obs).indexOf(tableSearchQuery) > -1; });
+    }
+
+    if (tableSortCol) {
+      var asc = tableSortAsc;
+      rows.sort(function (a, b) {
+        var va = getObsSortValue(a, tableSortCol);
+        var vb = getObsSortValue(b, tableSortCol);
+        if (typeof va === 'number' && typeof vb === 'number') return asc ? va - vb : vb - va;
+        va = String(va); vb = String(vb);
+        return asc ? va.localeCompare(vb) : vb.localeCompare(va);
+      });
+    }
 
     var columns = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Location', 'Media', 'Notes'];
     state.customFields.forEach(function (f) { columns.push(f); });
     var colCount = columns.length;
 
     thead.innerHTML = '<tr>' + columns.map(function (c) {
-      return '<th>' + escapeHtml(c) + '</th>';
+      var isSorted = tableSortCol === c;
+      var arrow = isSorted ? (tableSortAsc ? ' ▲' : ' ▼') : ' ▴';
+      var cls = isSorted ? ' class="sorted"' : '';
+      return '<th' + cls + ' data-col="' + escapeHtml(c) + '">' + escapeHtml(c) +
+        (c !== 'Media' ? '<span class="sort-arrow">' + arrow + '</span>' : '') + '</th>';
     }).join('') + '</tr>';
 
-    if (!sorted.length) {
-      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="table-empty">No observations recorded</td></tr>';
+    thead.querySelectorAll('th[data-col]').forEach(function (th) {
+      th.addEventListener('click', function () {
+        var col = th.getAttribute('data-col');
+        if (col === 'Media') return;
+        if (tableSortCol === col) { tableSortAsc = !tableSortAsc; }
+        else { tableSortCol = col; tableSortAsc = true; }
+        renderDataTable();
+      });
+    });
+
+    if (rowCountEl) {
+      var total = state.observations.length;
+      var showing = rows.length;
+      rowCountEl.textContent = tableSearchQuery
+        ? showing + ' of ' + total + ' rows'
+        : total + ' row' + (total !== 1 ? 's' : '');
+    }
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="table-empty">' +
+        (tableSearchQuery ? 'No matching observations' : 'No observations recorded') + '</td></tr>';
       return;
     }
 
-    tbody.innerHTML = sorted.map(function (obs) {
+    tbody.innerHTML = rows.map(function (obs) {
       var mediaCell = obs.mediaLink
         ? '<a href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">View</a>'
         : '—';
