@@ -10,6 +10,8 @@ function doGet(e) {
         return respond(readProject(e.parameter.project));
       case 'fields':
         return respond(getFields(e.parameter.project));
+      case 'config':
+        return respond(getConfig(e.parameter.project, e.parameter.key));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -31,6 +33,10 @@ function doPost(e) {
         return respond(addField(d.project, d.fieldName));
       case 'removeField':
         return respond(removeField(d.project, d.fieldName));
+      case 'saveConfig':
+        return respond(saveConfig(d.project, d.key, d.value));
+      case 'sendReport':
+        return respond(sendReportEmail(d));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -213,4 +219,71 @@ function addEntry(d) {
 
   sheet.appendRow(rowData);
   return {status: 'success', message: 'Entry added'};
+}
+
+// ===== Config (stored in _config sheet) =====
+
+function getConfigSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('_config');
+  if (!sheet) {
+    sheet = ss.insertSheet('_config');
+    sheet.appendRow(['Project', 'Key', 'Value']);
+    sheet.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function getConfig(project, key) {
+  if (!project || !key) return {status: 'error', message: 'Project and key are required'};
+  var sheet = getConfigSheet();
+  var last = sheet.getLastRow();
+  if (last <= 1) return {status: 'success', value: ''};
+  var data = sheet.getRange(1, 1, last, 3).getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (data[i][0] === project && data[i][1] === key) {
+      return {status: 'success', value: data[i][2] || ''};
+    }
+  }
+  return {status: 'success', value: ''};
+}
+
+function saveConfig(project, key, value) {
+  if (!project || !key) return {status: 'error', message: 'Project and key are required'};
+  var sheet = getConfigSheet();
+  var last = sheet.getLastRow();
+  if (last > 1) {
+    var data = sheet.getRange(1, 1, last, 3).getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (data[i][0] === project && data[i][1] === key) {
+        sheet.getRange(i + 1, 3).setValue(value || '');
+        return {status: 'success', message: 'Config updated'};
+      }
+    }
+  }
+  sheet.appendRow([project, key, value || '']);
+  return {status: 'success', message: 'Config saved'};
+}
+
+// ===== Email Report =====
+
+function sendReportEmail(d) {
+  if (!d.emails || !d.emails.length) return {status: 'error', message: 'No recipients specified'};
+  if (!d.subject) return {status: 'error', message: 'Subject is required'};
+  var body = d.htmlBody || '<p>No report content available.</p>';
+  var errors = [];
+  for (var i = 0; i < d.emails.length; i++) {
+    try {
+      MailApp.sendEmail({
+        to: d.emails[i],
+        subject: d.subject,
+        htmlBody: body
+      });
+    } catch (err) {
+      errors.push(d.emails[i] + ': ' + err.toString());
+    }
+  }
+  if (errors.length) return {status: 'error', message: 'Failed for: ' + errors.join('; ')};
+  return {status: 'success', message: 'Sent to ' + d.emails.length + ' recipient(s)'};
 }

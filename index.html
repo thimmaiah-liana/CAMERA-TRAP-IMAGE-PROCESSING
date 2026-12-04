@@ -37,6 +37,17 @@
                     <span>Setup</span>
                 </button>
             </nav>
+            <div class="theme-picker">
+                <button type="button" class="theme-btn" id="theme-btn" title="Color theme">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="7.5" cy="13.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="16.5" cy="13.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="1.5" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div class="theme-dropdown" id="theme-dropdown" hidden>
+                    <button type="button" class="theme-swatch active" data-color-theme="forest" title="Forest"><span style="background:#1B7A5A"></span> Forest</button>
+                    <button type="button" class="theme-swatch" data-color-theme="ocean" title="Ocean"><span style="background:#1A73B5"></span> Ocean</button>
+                    <button type="button" class="theme-swatch" data-color-theme="sunset" title="Sunset"><span style="background:#C75B2A"></span> Sunset</button>
+                    <button type="button" class="theme-swatch" data-color-theme="slate" title="Slate"><span style="background:#5A6B7D"></span> Slate</button>
+                </div>
+            </div>
         </div>
     </header>
 
@@ -84,6 +95,34 @@
                         <button type="button" class="btn-primary" id="create-project-btn">Create</button>
                         <button type="button" class="btn-ghost" id="cancel-new-project-btn">Cancel</button>
                     </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======= PROJECT HOME VIEW ======= -->
+        <section id="view-project-home" class="view">
+            <div class="view-container">
+                <div class="view-header" style="justify-content:center;text-align:center">
+                    <div>
+                        <h2 id="project-home-title"></h2>
+                        <p>Choose an action</p>
+                    </div>
+                </div>
+                <div class="action-cards">
+                    <button type="button" class="action-card" id="action-add-entries">
+                        <div class="action-card-icon action-card-icon--entry">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        </div>
+                        <h3>Add Entries</h3>
+                        <p>Record new wildlife observations</p>
+                    </button>
+                    <button type="button" class="action-card" id="action-view-reports">
+                        <div class="action-card-icon action-card-icon--reports">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                        </div>
+                        <h3>View Reports</h3>
+                        <p>Analyze data and generate reports</p>
+                    </button>
                 </div>
             </div>
         </section>
@@ -218,10 +257,20 @@
                         <h2>Reports</h2>
                         <p>Wildlife data summary</p>
                     </div>
-                    <button type="button" class="btn-secondary" id="refresh-btn">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-                        Refresh
-                    </button>
+                    <div class="report-actions">
+                        <button type="button" class="btn-secondary" id="refresh-btn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                            Refresh
+                        </button>
+                        <button type="button" class="btn-secondary" id="download-report-btn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                            Download Report
+                        </button>
+                        <button type="button" class="btn-secondary" id="email-report-btn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+                            Email Report
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Loading -->
@@ -352,6 +401,30 @@
         </section>
 
     </main>
+
+    <div class="modal-overlay" id="email-modal" hidden>
+        <div class="modal">
+            <div class="modal-header">
+                <h3>Email Report</h3>
+                <button type="button" class="btn-ghost" id="close-email-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="fields-hint">Add recipient email addresses. A summary report will be sent to everyone listed.</p>
+                <div class="email-list" id="email-list"></div>
+                <div class="fields-add-row">
+                    <input type="email" id="new-email-input" placeholder="email@example.com">
+                    <button type="button" class="btn-primary btn-sm" id="add-email-btn">Add</button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn-secondary" id="cancel-email-btn">Cancel</button>
+                <button type="button" class="btn-primary" id="send-report-btn">
+                    <span class="btn-text">Send Report</span>
+                    <span class="btn-loading" hidden><span class="spinner-sm"></span> Sending...</span>
+                </button>
+            </div>
+        </div>
+    </div>
 
     <div id="toast" class="toast" hidden></div>
 

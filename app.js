@@ -20,6 +20,8 @@
   var tableSortCol = null;
   var tableSortAsc = true;
   var tableSearchQuery = '';
+  var THEME_KEY = 'snapwild_color_theme';
+  var emailList = [];
 
   // ===== Init =====
   document.addEventListener('DOMContentLoaded', init);
@@ -35,6 +37,10 @@
     setupLocation();
     setupCustomFields();
     setDefaultDateTime();
+    setupThemePicker();
+    setupProjectHome();
+    setupReportActions();
+    initColorTheme();
 
     if (!state.scriptUrl) {
       showView('settings');
@@ -94,6 +100,9 @@
       }
     }
 
+    if (view === 'project-home') {
+      document.getElementById('project-home-title').textContent = state.currentProject;
+    }
     if (view === 'reports') renderReports();
     if (view === 'settings') updateConnectionStatus();
   }
@@ -306,7 +315,7 @@
     state.observations = [];
     state.customFields = [];
     state.dataFetched = false;
-    showView('entry');
+    showView('project-home');
     fetchData().then(function () {
       renderCustomFieldInputs();
     }).catch(function (err) {
@@ -698,7 +707,12 @@
     chartJsLoading = true;
     var script = document.createElement('script');
     script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-    script.onload = function () { chartJsLoaded = true; chartJsLoading = false; callback(); };
+    script.onload = function () {
+      chartJsLoaded = true; chartJsLoading = false;
+      Chart.defaults.animation.duration = 800;
+      Chart.defaults.animation.easing = 'easeOutQuart';
+      callback();
+    };
     script.onerror = function () { chartJsLoading = false; toast('Failed to load charts library', 'error'); };
     document.head.appendChild(script);
   }
@@ -1242,4 +1256,341 @@
       }
     });
   }
+
+  // ===== Color Theme =====
+  function initColorTheme() {
+    var saved = 'forest';
+    try { saved = localStorage.getItem(THEME_KEY) || 'forest'; } catch (e) {}
+    applyColorTheme(saved);
+  }
+
+  function applyColorTheme(theme) {
+    document.documentElement.setAttribute('data-color-theme', theme);
+    try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
+    var swatches = document.querySelectorAll('.theme-swatch');
+    swatches.forEach(function (s) {
+      s.classList.toggle('active', s.getAttribute('data-color-theme') === theme);
+    });
+  }
+
+  function setupThemePicker() {
+    var btn = document.getElementById('theme-btn');
+    var dropdown = document.getElementById('theme-dropdown');
+    if (!btn || !dropdown) return;
+
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      dropdown.hidden = !dropdown.hidden;
+    });
+
+    dropdown.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var swatch = e.target.closest('.theme-swatch');
+      if (!swatch) return;
+      applyColorTheme(swatch.getAttribute('data-color-theme'));
+      dropdown.hidden = true;
+    });
+
+    document.addEventListener('click', function () {
+      dropdown.hidden = true;
+    });
+  }
+
+  // ===== Project Home =====
+  function setupProjectHome() {
+    var addBtn = document.getElementById('action-add-entries');
+    var reportsBtn = document.getElementById('action-view-reports');
+    if (addBtn) addBtn.addEventListener('click', function () { showView('entry'); });
+    if (reportsBtn) reportsBtn.addEventListener('click', function () { showView('reports'); });
+  }
+
+  // ===== Report Actions =====
+  function setupReportActions() {
+    var dlBtn = document.getElementById('download-report-btn');
+    var emailBtn = document.getElementById('email-report-btn');
+    if (dlBtn) dlBtn.addEventListener('click', generateHTMLReport);
+    if (emailBtn) emailBtn.addEventListener('click', openEmailModal);
+  }
+
+  function generateHTMLReport() {
+    if (!state.observations.length) {
+      toast('No data to generate report', 'error');
+      return;
+    }
+
+    var obs = state.observations;
+    var speciesCounts = {};
+    var totalIndiv = 0;
+    var hourCounts = new Array(24).fill(0);
+    var dateSet = {};
+
+    obs.forEach(function (o) {
+      if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
+      totalIndiv += o.count;
+      if (o.date) dateSet[o.date] = true;
+      if (o.time) {
+        var h = parseInt(o.time.split(':')[0]);
+        if (!isNaN(h) && h >= 0 && h < 24) hourCounts[h]++;
+      }
+    });
+
+    var speciesEntries = Object.entries(speciesCounts).sort(function (a, b) { return b[1] - a[1]; });
+    var uniqueSpecies = speciesEntries.length;
+    var surveyDays = Object.keys(dateSet).length;
+    var dates = Object.keys(dateSet).sort();
+    var dateRange = dates.length ? dates[0] + ' to ' + dates[dates.length - 1] : 'N/A';
+
+    var dateCounts = {};
+    obs.forEach(function (o) { if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1; });
+    var timelineDates = Object.keys(dateCounts).sort();
+    var timelineCounts = timelineDates.map(function (d) { return dateCounts[d]; });
+
+    var mediaItems = obs.filter(function (o) {
+      return o.mediaLink && getThumbnailUrl(o.mediaLink);
+    }).slice().reverse().slice(0, 12);
+
+    var galleryHtml = '';
+    if (mediaItems.length) {
+      galleryHtml = '<h2>Media Gallery</h2><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:32px">';
+      mediaItems.forEach(function (o) {
+        var thumb = getThumbnailUrl(o.mediaLink);
+        galleryHtml += '<div style="border-radius:8px;overflow:hidden;border:1px solid #ddd">' +
+          '<a href="' + escapeHtml(o.mediaLink) + '" target="_blank" style="display:block">' +
+          '<img src="' + escapeHtml(thumb) + '" style="width:100%;height:150px;object-fit:cover;display:block" onerror="this.style.display=\'none\'" alt="' + escapeHtml(o.species) + '">' +
+          '</a><div style="padding:8px;font-size:13px"><strong>' + escapeHtml(o.species) + '</strong><br>' +
+          escapeHtml(o.date) + ' &middot; ' + o.count + ' ind.</div></div>';
+      });
+      galleryHtml += '</div>';
+    }
+
+    var tableRows = obs.slice().reverse().slice(0, 100).map(function (o) {
+      return '<tr><td>' + escapeHtml(o.date) + '</td><td>' + escapeHtml(o.time) +
+        '</td><td>' + escapeHtml(o.species) + '</td><td>' + o.count +
+        '</td><td>' + escapeHtml(o.behavior) + '</td><td>' + escapeHtml(o.locationName) + '</td></tr>';
+    }).join('');
+
+    var speciesLabels = JSON.stringify(speciesEntries.slice(0, 12).map(function (e) { return e[0]; }));
+    var speciesData = JSON.stringify(speciesEntries.slice(0, 12).map(function (e) { return e[1]; }));
+    var hourLabels = JSON.stringify(hourCounts.map(function (_, i) { return String(i).padStart(2, '0') + ':00'; }));
+    var hourData = JSON.stringify(hourCounts);
+    var tlLabels = JSON.stringify(timelineDates);
+    var tlData = JSON.stringify(timelineCounts);
+
+    var chartColors = ['#2E7D61','#3A8FB7','#D4883A','#C75B39','#6B5FA0','#2D8A70','#B8703F','#5A7FBA'];
+
+    var html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>SnapWild Report — ' + escapeHtml(state.currentProject) + '</title>' +
+      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>' +
+      '<style>' +
+      '*{margin:0;padding:0;box-sizing:border-box}' +
+      'body{font-family:Inter,-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;padding:24px;max-width:960px;margin:0 auto;line-height:1.5}' +
+      'h1{font-size:24px;margin-bottom:4px}h2{font-size:18px;margin:24px 0 12px;border-bottom:2px solid #1B7A5A;padding-bottom:6px}' +
+      '.meta{color:#666;font-size:14px;margin-bottom:24px}' +
+      '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:24px}' +
+      '.kpi{background:#f4f9f7;border-radius:10px;padding:16px;text-align:center}' +
+      '.kpi-val{font-size:28px;font-weight:700;color:#1B7A5A}.kpi-lbl{font-size:13px;color:#555;margin-top:4px}' +
+      '.chart-wrap{margin-bottom:24px;background:#fafafa;border-radius:10px;padding:16px}' +
+      '.chart-wrap canvas{max-height:300px}' +
+      'table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #e5e7eb}' +
+      'th{background:#f4f9f7;font-weight:600;position:sticky;top:0}tr:hover{background:#f9fafb}' +
+      '.footer{margin-top:32px;padding-top:16px;border-top:1px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
+      '@media print{body{padding:12px}h1{font-size:20px}.chart-wrap{break-inside:avoid}}' +
+      '</style></head><body>' +
+      '<h1>SnapWild Report</h1>' +
+      '<p class="meta">Project: <strong>' + escapeHtml(state.currentProject) + '</strong> &nbsp;|&nbsp; Generated: ' + new Date().toLocaleDateString() + ' &nbsp;|&nbsp; Date range: ' + escapeHtml(dateRange) + '</p>' +
+      '<div class="kpis">' +
+      '<div class="kpi"><div class="kpi-val">' + obs.length + '</div><div class="kpi-lbl">Observations</div></div>' +
+      '<div class="kpi"><div class="kpi-val">' + uniqueSpecies + '</div><div class="kpi-lbl">Species</div></div>' +
+      '<div class="kpi"><div class="kpi-val">' + totalIndiv + '</div><div class="kpi-lbl">Individuals</div></div>' +
+      '<div class="kpi"><div class="kpi-val">' + surveyDays + '</div><div class="kpi-lbl">Survey Days</div></div>' +
+      '</div>' +
+      '<h2>Species Distribution</h2><div class="chart-wrap"><canvas id="c-species"></canvas></div>' +
+      '<h2>Activity Pattern (Hour of Day)</h2><div class="chart-wrap"><canvas id="c-activity"></canvas></div>' +
+      '<h2>Observation Timeline</h2><div class="chart-wrap"><canvas id="c-timeline"></canvas></div>' +
+      galleryHtml +
+      '<h2>Recent Observations</h2><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Time</th><th>Species</th><th>Count</th><th>Behavior</th><th>Location</th></tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
+      '<div class="footer">Generated by SnapWild &middot; Camera Trap Data Management</div>' +
+      '<script>' +
+      'Chart.defaults.animation.duration=800;Chart.defaults.animation.easing="easeOutQuart";' +
+      'var cc=' + JSON.stringify(chartColors) + ';' +
+      'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
+      'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
+      'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + '}]},options:{responsive:true,interaction:{mode:"index",intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
+      '<\/script></body></html>';
+
+    var blob = new Blob([html], { type: 'text/html' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + '.html';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast('Report downloaded!', 'success');
+  }
+
+  // ===== Email Modal =====
+  function openEmailModal() {
+    if (!state.observations.length) {
+      toast('No data to send', 'error');
+      return;
+    }
+    var modal = document.getElementById('email-modal');
+    modal.hidden = false;
+    fetchEmailList();
+
+    document.getElementById('close-email-modal').onclick = function () { modal.hidden = true; };
+    document.getElementById('cancel-email-btn').onclick = function () { modal.hidden = true; };
+    document.getElementById('add-email-btn').onclick = addEmailToList;
+    document.getElementById('new-email-input').onkeydown = function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addEmailToList(); }
+    };
+    document.getElementById('send-report-btn').onclick = sendReport;
+  }
+
+  function fetchEmailList() {
+    if (!state.scriptUrl || !state.currentProject) return;
+    fetch(state.scriptUrl + '?action=config&project=' + encodeURIComponent(state.currentProject) + '&key=emailList')
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'success' && result.value) {
+          emailList = result.value.split(',').map(function (e) { return e.trim(); }).filter(Boolean);
+        } else {
+          emailList = [];
+        }
+        renderEmailList();
+      })
+      .catch(function () { emailList = []; renderEmailList(); });
+  }
+
+  function renderEmailList() {
+    var container = document.getElementById('email-list');
+    if (!emailList.length) {
+      container.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">No recipients added yet.</p>';
+      return;
+    }
+    container.innerHTML = emailList.map(function (email, i) {
+      return '<span class="badge" style="display:inline-flex;align-items:center;gap:4px;margin:4px;padding:4px 10px;background:var(--primary-light);border-radius:16px;font-size:13px">' +
+        escapeHtml(email) +
+        '<button type="button" data-index="' + i + '" style="background:none;border:none;cursor:pointer;color:var(--text-secondary);font-size:16px;line-height:1;padding:0 2px">&times;</button>' +
+        '</span>';
+    }).join('');
+
+    container.querySelectorAll('button[data-index]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        emailList.splice(parseInt(btn.getAttribute('data-index')), 1);
+        renderEmailList();
+        saveEmailList();
+      });
+    });
+  }
+
+  function addEmailToList() {
+    var input = document.getElementById('new-email-input');
+    var email = input.value.trim();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      toast('Enter a valid email address', 'error');
+      return;
+    }
+    if (emailList.indexOf(email) !== -1) {
+      toast('Email already in list', 'error');
+      return;
+    }
+    emailList.push(email);
+    input.value = '';
+    renderEmailList();
+    saveEmailList();
+  }
+
+  function saveEmailList() {
+    if (!state.scriptUrl || !state.currentProject) return;
+    fetch(state.scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'saveConfig',
+        project: state.currentProject,
+        key: 'emailList',
+        value: emailList.join(',')
+      })
+    }).catch(function () {});
+  }
+
+  function sendReport() {
+    if (!emailList.length) {
+      toast('Add at least one recipient', 'error');
+      return;
+    }
+
+    var sendBtn = document.getElementById('send-report-btn');
+    sendBtn.querySelector('.btn-text').hidden = true;
+    sendBtn.querySelector('.btn-loading').hidden = false;
+    sendBtn.disabled = true;
+
+    var obs = state.observations;
+    var speciesCounts = {};
+    var totalIndiv = 0;
+    obs.forEach(function (o) {
+      if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
+      totalIndiv += o.count;
+    });
+    var speciesEntries = Object.entries(speciesCounts).sort(function (a, b) { return b[1] - a[1]; });
+    var dateSet = {};
+    obs.forEach(function (o) { if (o.date) dateSet[o.date] = true; });
+    var dates = Object.keys(dateSet).sort();
+    var dateRange = dates.length ? dates[0] + ' to ' + dates[dates.length - 1] : 'N/A';
+
+    var topSpeciesRows = speciesEntries.slice(0, 10).map(function (e) {
+      return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + escapeHtml(e[0]) +
+        '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right">' + e[1] + '</td></tr>';
+    }).join('');
+
+    var emailBody = '<div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">' +
+      '<div style="background:#1B7A5A;color:white;padding:20px 24px;border-radius:10px 10px 0 0">' +
+      '<h1 style="margin:0;font-size:22px">SnapWild Report</h1>' +
+      '<p style="margin:4px 0 0;opacity:0.85;font-size:14px">' + escapeHtml(state.currentProject) + ' &middot; ' + new Date().toLocaleDateString() + '</p></div>' +
+      '<div style="padding:24px;background:#f9fafb;border:1px solid #e5e7eb;border-top:none">' +
+      '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>' +
+      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + obs.length + '</div><div style="font-size:12px;color:#666">Observations</div></td>' +
+      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + speciesEntries.length + '</div><div style="font-size:12px;color:#666">Species</div></td>' +
+      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + totalIndiv + '</div><div style="font-size:12px;color:#666">Individuals</div></td>' +
+      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + Object.keys(dateSet).length + '</div><div style="font-size:12px;color:#666">Survey Days</div></td>' +
+      '</tr></table>' +
+      '<p style="font-size:13px;color:#666;margin-bottom:16px">Date range: ' + escapeHtml(dateRange) + '</p>' +
+      '<h2 style="font-size:16px;margin-bottom:8px;color:#1a1a2e">Top Species</h2>' +
+      '<table style="width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">' +
+      '<tr><th style="padding:8px 12px;text-align:left;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Species</th><th style="padding:8px 12px;text-align:right;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Count</th></tr>' +
+      topSpeciesRows + '</table>' +
+      '</div>' +
+      '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Generated by SnapWild &middot; Camera Trap Data Management</div></div>';
+
+    fetch(state.scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sendReport',
+        emails: emailList,
+        subject: 'SnapWild Report: ' + state.currentProject + ' (' + new Date().toLocaleDateString() + ')',
+        htmlBody: emailBody
+      })
+    }).then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'success') {
+          toast('Report sent to ' + emailList.length + ' recipient(s)!', 'success');
+          document.getElementById('email-modal').hidden = true;
+        } else {
+          toast('Send failed: ' + (result.message || 'Unknown error'), 'error');
+        }
+      })
+      .catch(function (err) {
+        toast('Send failed: ' + err.message, 'error');
+      })
+      .finally(function () {
+        sendBtn.querySelector('.btn-text').hidden = false;
+        sendBtn.querySelector('.btn-loading').hidden = true;
+        sendBtn.disabled = false;
+      });
+  }
+
 })();
