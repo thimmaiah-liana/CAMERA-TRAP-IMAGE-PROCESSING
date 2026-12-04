@@ -1,8 +1,8 @@
 (function () {
   'use strict';
 
-  var STORAGE_KEY = 'camtrap_script_url';
-  var PROJECT_KEY = 'camtrap_project';
+  var STORAGE_KEY = 'snapwild_script_url';
+  var PROJECT_KEY = 'snapwild_project';
 
   // ===== State =====
   var state = {
