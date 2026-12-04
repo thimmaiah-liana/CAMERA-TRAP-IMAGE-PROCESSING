@@ -330,8 +330,11 @@
 
     var html = state.projects.map(function (p) {
       return '<button type="button" class="project-card" data-project="' + escapeHtml(p.name) + '">' +
-        '<div class="project-card-name">' + escapeHtml(p.name) + '</div>' +
-        '<div class="project-card-meta">' + p.entries + ' observation' + (p.entries !== 1 ? 's' : '') + '</div>' +
+        '<div class="project-card-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>' +
+        '<div class="project-card-body">' +
+          '<div class="project-card-name">' + escapeHtml(p.name) + '</div>' +
+          '<div class="project-card-meta"><span class="project-card-entries">' + p.entries + '</span> observation' + (p.entries !== 1 ? 's' : '') + '</div>' +
+        '</div>' +
       '</button>';
     }).join('');
 
@@ -689,6 +692,7 @@
     }
 
     loadingEl.hidden = true;
+    loadingEl.style.display = 'none';
 
     if (!state.observations.length) {
       emptyEl.hidden = false;
@@ -739,8 +743,17 @@
     ].join('');
   }
 
+  var KPI_ICONS = {
+    'Observations': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+    'Species': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>',
+    'Individuals': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    'Survey Days': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
+  };
+
   function kpiCard(label, value, sub) {
+    var icon = KPI_ICONS[label] || '';
     return '<div class="kpi-card">' +
+      (icon ? '<div class="kpi-bg-icon">' + icon + '</div>' : '') +
       '<div class="kpi-label">' + label + '</div>' +
       '<div class="kpi-value">' + value + '</div>' +
       (sub ? '<div class="kpi-sub">' + sub + '</div>' : '') +
@@ -995,6 +1008,7 @@
     grid.innerHTML = withMedia.map(function (obs) {
       var thumb = getThumbnailUrl(obs.mediaLink);
       return '<a class="gallery-item" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">' +
+        '<div class="gallery-species-badge">' + escapeHtml(obs.species) + '</div>' +
         '<img class="gallery-img" src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">' +
         '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
       '</a>';
@@ -1089,7 +1103,7 @@
       var row = '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
-        '<td><strong>' + escapeHtml(obs.species) + '</strong></td>' +
+        '<td><div class="species-cell"><span class="species-dot"></span><strong>' + escapeHtml(obs.species) + '</strong></div></td>' +
         '<td>' + obs.count + '</td>' +
         '<td>' + escapeHtml(behaviorCell) + '</td>' +
         '<td>' + escapeHtml(locCell) + '</td>' +

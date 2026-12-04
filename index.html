@@ -10,14 +10,13 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
-    <!-- Chart.js loaded on demand when Reports tab is opened -->
 </head>
 <body>
 
     <header class="app-header">
         <div class="header-inner">
             <div class="logo">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
                     <circle cx="12" cy="13" r="4"/>
                 </svg>
@@ -132,103 +131,143 @@
                 </div>
 
                 <form id="entry-form" class="entry-form" novalidate>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label for="obs-date">Date</label>
-                            <input type="date" id="obs-date" required>
+                    <!-- When section -->
+                    <div class="form-section">
+                        <div class="form-section-label">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                            When
                         </div>
-                        <div class="form-group">
-                            <label for="obs-time">Time</label>
-                            <input type="time" id="obs-time" required>
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group flex-2">
-                            <label for="obs-species">Species</label>
-                            <input type="text" id="obs-species" list="species-list" placeholder="e.g. Tiger, Leopard, Elephant" required autocomplete="off">
-                            <datalist id="species-list"></datalist>
-                        </div>
-                        <div class="form-group">
-                            <label for="obs-count">Individuals</label>
-                            <input type="number" id="obs-count" min="1" value="1" required>
+                        <div class="form-section-fields">
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label for="obs-date">Date</label>
+                                    <input type="date" id="obs-date" required>
+                                </div>
+                                <div class="form-group">
+                                    <label for="obs-time">Time</label>
+                                    <input type="time" id="obs-time" required>
+                                </div>
+                            </div>
                         </div>
                     </div>
-                    <div class="form-row">
-                        <div class="form-group flex-2">
-                            <label for="obs-behavior">Behavior</label>
-                            <select id="obs-behavior">
-                                <option value="">— Select —</option>
-                                <option value="Feeding">Feeding</option>
-                                <option value="Resting">Resting</option>
-                                <option value="Walking">Walking</option>
-                                <option value="Running">Running</option>
-                                <option value="Drinking">Drinking</option>
-                                <option value="Grooming">Grooming</option>
-                                <option value="Mating">Mating</option>
-                                <option value="Fighting">Fighting</option>
-                                <option value="Nesting">Nesting</option>
-                                <option value="Roosting">Roosting</option>
-                                <option value="Basking">Basking</option>
-                                <option value="Flying">Flying</option>
-                                <option value="Swimming">Swimming</option>
-                                <option value="Hunting">Hunting</option>
-                                <option value="Territorial">Territorial</option>
-                                <option value="Unknown">Unknown</option>
-                            </select>
+
+                    <!-- What section -->
+                    <div class="form-section">
+                        <div class="form-section-label">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                            What
                         </div>
-                        <div class="form-group flex-2" id="feeding-on-group" hidden>
-                            <label for="obs-feeding-on">Feeding on</label>
-                            <input type="text" id="obs-feeding-on" list="feeding-list" placeholder="e.g. Insects, Fruit, Nectar" autocomplete="off">
-                            <datalist id="feeding-list"></datalist>
+                        <div class="form-section-fields">
+                            <div class="form-row">
+                                <div class="form-group flex-2">
+                                    <label for="obs-species">Species</label>
+                                    <input type="text" id="obs-species" list="species-list" placeholder="e.g. Tiger, Leopard, Elephant" required autocomplete="off">
+                                    <datalist id="species-list"></datalist>
+                                </div>
+                                <div class="form-group">
+                                    <label for="obs-count">Individuals</label>
+                                    <input type="number" id="obs-count" min="1" value="1" required>
+                                </div>
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group flex-2">
+                                    <label for="obs-behavior">Behavior</label>
+                                    <select id="obs-behavior">
+                                        <option value="">— Select —</option>
+                                        <option value="Feeding">Feeding</option>
+                                        <option value="Resting">Resting</option>
+                                        <option value="Walking">Walking</option>
+                                        <option value="Running">Running</option>
+                                        <option value="Drinking">Drinking</option>
+                                        <option value="Grooming">Grooming</option>
+                                        <option value="Mating">Mating</option>
+                                        <option value="Fighting">Fighting</option>
+                                        <option value="Nesting">Nesting</option>
+                                        <option value="Roosting">Roosting</option>
+                                        <option value="Basking">Basking</option>
+                                        <option value="Flying">Flying</option>
+                                        <option value="Swimming">Swimming</option>
+                                        <option value="Hunting">Hunting</option>
+                                        <option value="Territorial">Territorial</option>
+                                        <option value="Unknown">Unknown</option>
+                                    </select>
+                                </div>
+                                <div class="form-group flex-2" id="feeding-on-group" hidden>
+                                    <label for="obs-feeding-on">Feeding on</label>
+                                    <input type="text" id="obs-feeding-on" list="feeding-list" placeholder="e.g. Insects, Fruit, Nectar" autocomplete="off">
+                                    <datalist id="feeding-list"></datalist>
+                                </div>
+                            </div>
                         </div>
                     </div>
-                    <fieldset class="location-fieldset">
-                        <legend>Location</legend>
-                        <div class="location-toggle">
-                            <button type="button" class="toggle-btn active" data-loc="gps" id="loc-toggle-gps">GPS Fix</button>
-                            <button type="button" class="toggle-btn" data-loc="name" id="loc-toggle-name">Named Location</button>
+
+                    <!-- Where section -->
+                    <div class="form-section">
+                        <div class="form-section-label">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+                            Where
                         </div>
-                        <div id="loc-gps-fields" class="form-row">
+                        <div class="form-section-fields">
+                            <fieldset class="location-fieldset">
+                                <legend>Location</legend>
+                                <div class="location-toggle">
+                                    <button type="button" class="toggle-btn active" data-loc="gps" id="loc-toggle-gps">GPS Fix</button>
+                                    <button type="button" class="toggle-btn" data-loc="name" id="loc-toggle-name">Named Location</button>
+                                </div>
+                                <div id="loc-gps-fields" class="form-row">
+                                    <div class="form-group">
+                                        <label for="obs-lat">Latitude</label>
+                                        <input type="number" id="obs-lat" step="any" placeholder="e.g. 12.9716">
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="obs-lng">Longitude</label>
+                                        <input type="number" id="obs-lng" step="any" placeholder="e.g. 77.5946">
+                                    </div>
+                                    <button type="button" class="btn-icon" id="get-gps-btn" title="Use current location">
+                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
+                                    </button>
+                                </div>
+                                <div id="loc-name-field" class="form-group" hidden>
+                                    <label for="obs-location-name">Location Name</label>
+                                    <input type="text" id="obs-location-name" list="location-list" placeholder="e.g. Waterhole A, Ridge Trail" autocomplete="off">
+                                    <datalist id="location-list"></datalist>
+                                </div>
+                                <label class="retain-location">
+                                    <input type="checkbox" id="retain-location-cb">
+                                    Keep location for next entry
+                                </label>
+                            </fieldset>
+                        </div>
+                    </div>
+
+                    <!-- Details section -->
+                    <div class="form-section">
+                        <div class="form-section-label">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                            Details
+                        </div>
+                        <div class="form-section-fields">
+                            <div id="custom-fields-container"></div>
                             <div class="form-group">
-                                <label for="obs-lat">Latitude</label>
-                                <input type="number" id="obs-lat" step="any" placeholder="e.g. 12.9716">
+                                <label for="obs-media">Image / Video Link</label>
+                                <input type="url" id="obs-media" placeholder="Paste Google Drive or direct image URL">
+                                <div id="media-preview" class="media-preview" hidden></div>
                             </div>
                             <div class="form-group">
-                                <label for="obs-lng">Longitude</label>
-                                <input type="number" id="obs-lng" step="any" placeholder="e.g. 77.5946">
+                                <label for="obs-notes">Notes <span class="label-hint">(optional)</span></label>
+                                <textarea id="obs-notes" rows="2" placeholder="Any additional notes..."></textarea>
                             </div>
-                            <button type="button" class="btn-icon" id="get-gps-btn" title="Use current location">
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
-                            </button>
                         </div>
-                        <div id="loc-name-field" class="form-group" hidden>
-                            <label for="obs-location-name">Location Name</label>
-                            <input type="text" id="obs-location-name" list="location-list" placeholder="e.g. Waterhole A, Ridge Trail" autocomplete="off">
-                            <datalist id="location-list"></datalist>
-                        </div>
-                        <label class="retain-location">
-                            <input type="checkbox" id="retain-location-cb">
-                            Keep location for next entry
-                        </label>
-                    </fieldset>
-
-                    <div id="custom-fields-container"></div>
-
-                    <div class="form-group">
-                        <label for="obs-media">Image / Video Link</label>
-                        <input type="url" id="obs-media" placeholder="Paste Google Drive or direct image URL">
-                        <div id="media-preview" class="media-preview" hidden></div>
                     </div>
-                    <div class="form-group">
-                        <label for="obs-notes">Notes <span class="label-hint">(optional)</span></label>
-                        <textarea id="obs-notes" rows="2" placeholder="Any additional notes..."></textarea>
+
+                    <div class="form-submit-section">
+                        <button type="submit" class="btn-primary" id="submit-btn" style="width:100%">
+                            <span class="btn-text">Add Observation</span>
+                            <span class="btn-loading" hidden>
+                                <span class="spinner-sm"></span> Saving...
+                            </span>
+                        </button>
                     </div>
-                    <button type="submit" class="btn-primary" id="submit-btn">
-                        <span class="btn-text">Add Observation</span>
-                        <span class="btn-loading" hidden>
-                            <span class="spinner-sm"></span> Saving...
-                        </span>
-                    </button>
                 </form>
 
                 <div class="recent-section">
@@ -269,17 +308,37 @@
                     </div>
                 </div>
 
-                <!-- Loading -->
-                <div id="reports-loading" class="loading-state" hidden>
-                    <div class="spinner"></div>
-                    <p>Loading data...</p>
+                <!-- Loading with skeletons -->
+                <div id="reports-loading" class="reports-skeleton" hidden>
+                    <div class="kpi-grid">
+                        <div class="skeleton skeleton-kpi"></div>
+                        <div class="skeleton skeleton-kpi"></div>
+                        <div class="skeleton skeleton-kpi"></div>
+                        <div class="skeleton skeleton-kpi"></div>
+                    </div>
+                    <div class="charts-grid">
+                        <div class="skeleton skeleton-chart"></div>
+                        <div class="skeleton skeleton-chart"></div>
+                    </div>
+                    <div class="skeleton skeleton-chart" style="margin-bottom:16px"></div>
+                    <div class="skeleton skeleton-row"></div>
+                    <div class="skeleton skeleton-row"></div>
+                    <div class="skeleton skeleton-row"></div>
+                    <div class="skeleton skeleton-row"></div>
                 </div>
 
                 <!-- Empty -->
                 <div id="reports-empty" class="empty-state-lg" hidden>
-                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-                    <h3>No data yet</h3>
-                    <p>Add your first observation to see reports</p>
+                    <svg class="empty-illustration" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="20" y="30" width="80" height="60" rx="6" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/>
+                        <circle cx="60" cy="55" r="16" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/>
+                        <circle cx="60" cy="55" r="6" stroke="currentColor" stroke-width="2"/>
+                        <path d="M42 30l6-10h24l6 10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                        <circle cx="85" cy="42" r="3" fill="currentColor" opacity="0.3"/>
+                        <path d="M40 100l5-8 10 5 15-12 10 8 15-10 5 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.3"/>
+                    </svg>
+                    <h3>No observations yet</h3>
+                    <p>Start by adding your first wildlife observation. Data and charts will appear here.</p>
                 </div>
 
                 <!-- Dashboard content -->
@@ -348,6 +407,17 @@
         </section>
 
     </main>
+
+    <footer class="app-footer">
+        <div class="app-footer-inner">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Powered by SnapWild</span>
+            <span class="app-footer-sep">&middot;</span>
+            <span>The Liana Trust</span>
+            <span class="app-footer-sep">&middot;</span>
+            <span>v1.0</span>
+        </div>
+    </footer>
 
     <div class="modal-overlay" id="email-modal" hidden>
         <div class="modal">
