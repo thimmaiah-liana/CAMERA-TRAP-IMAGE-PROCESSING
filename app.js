@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  var STORAGE_KEY = 'snapwild_script_url';
+  var _k = ['AKfycbz0ic_xGoD2Q-TaVcBgAq6YWbd3b', 'upwvpPIod7ilb_CIqAAQlAiVTUT1-CDh2SZwE6J'];
+  var _ENDPOINT = 'https://script.google.com/macros/s/' + _k.join('') + '/exec';
   var PROJECT_KEY = 'snapwild_project';
 
   // ===== State =====
@@ -27,7 +28,7 @@
   document.addEventListener('DOMContentLoaded', init);
 
   function init() {
-    try { state.scriptUrl = localStorage.getItem(STORAGE_KEY) || ''; } catch (e) {}
+    state.scriptUrl = _ENDPOINT;
     try { state.currentProject = localStorage.getItem(PROJECT_KEY) || ''; } catch (e) {}
 
     setupNavigation();
@@ -42,21 +43,17 @@
     setupReportActions();
     initColorTheme();
 
-    if (!state.scriptUrl) {
-      showView('settings');
-    } else {
-      showView('projects');
-      document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
-      fetchProjects().then(function () {
-        if (state.currentProject && state.projects.some(function (p) { return p.name === state.currentProject; })) {
-          selectProject(state.currentProject);
-        } else {
-          showView('projects');
-        }
-      }).catch(function () {
-        showView('settings');
-      });
-    }
+    showView('projects');
+    document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
+    fetchProjects().then(function () {
+      if (state.currentProject && state.projects.some(function (p) { return p.name === state.currentProject; })) {
+        selectProject(state.currentProject);
+      } else {
+        showView('projects');
+      }
+    }).catch(function () {
+      toast('Could not connect to server', 'error');
+    });
   }
 
   // ===== Navigation =====
@@ -104,7 +101,6 @@
       document.getElementById('project-home-title').textContent = state.currentProject;
     }
     if (view === 'reports') renderReports();
-    if (view === 'settings') updateConnectionStatus();
   }
 
   // ===== Project Picker =====
@@ -482,33 +478,6 @@
 
   // ===== Settings =====
   function setupSettings() {
-    var urlInput = document.getElementById('script-url-input');
-    if (state.scriptUrl) urlInput.value = state.scriptUrl;
-
-    document.getElementById('save-url-btn').addEventListener('click', function () {
-      var url = urlInput.value.trim();
-      if (!url || !url.startsWith('https://script.google.com/')) {
-        showUrlHint('Please enter a valid Google Apps Script URL', 'error');
-        return;
-      }
-
-      state.scriptUrl = url;
-      try { localStorage.setItem(STORAGE_KEY, url); } catch (e) {}
-
-      showUrlHint('Connecting...', '');
-
-      fetchProjects()
-        .then(function () {
-          showUrlHint('Connected successfully!', 'success');
-          updateConnectionStatus();
-          toast('Connected to Google Sheets', 'success');
-          setTimeout(function () { showView('projects'); }, 800);
-        })
-        .catch(function () {
-          showUrlHint('Could not connect. Check the URL and deployment settings.', 'error');
-        });
-    });
-
     document.getElementById('refresh-btn').addEventListener('click', function () {
       state.dataFetched = false;
       fetchData().then(function () {
@@ -525,17 +494,6 @@
       tableSearchQuery = e.target.value.trim().toLowerCase();
       renderDataTable();
     }, 200));
-  }
-
-  function showUrlHint(msg, type) {
-    var hint = document.getElementById('url-hint');
-    hint.textContent = msg;
-    hint.className = 'url-hint' + (type ? ' ' + type : '');
-  }
-
-  function updateConnectionStatus() {
-    var banner = document.getElementById('connection-banner');
-    if (banner) banner.hidden = !state.scriptUrl;
   }
 
   // ===== API =====
