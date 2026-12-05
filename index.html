@@ -27,6 +27,10 @@
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     <span>Entry</span>
                 </button>
+                <button class="nav-btn" data-view="review" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                    <span>Review</span>
+                </button>
                 <button class="nav-btn" data-view="reports" type="button">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
                     <span>Reports</span>
@@ -110,6 +114,13 @@
                         </div>
                         <h3>Add Entries</h3>
                         <p>Record new wildlife observations</p>
+                    </button>
+                    <button type="button" class="action-card" id="action-review-videos">
+                        <div class="action-card-icon action-card-icon--review">
+                            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                        </div>
+                        <h3>Review Videos</h3>
+                        <p>Browse memory card, tag species &amp; upload</p>
                     </button>
                     <button type="button" class="action-card" id="action-view-reports">
                         <div class="action-card-icon action-card-icon--reports">
@@ -284,6 +295,151 @@
             </div>
         </section>
 
+        <!-- ======= VIDEO REVIEW VIEW ======= -->
+        <section id="view-review" class="view">
+            <div class="view-container">
+                <div class="view-header">
+                    <div>
+                        <h2>Review Videos</h2>
+                        <p>Browse, tag and upload camera trap footage</p>
+                    </div>
+                </div>
+
+                <!-- Step 1: Select folder -->
+                <div id="review-pick" class="review-pick">
+                    <div class="review-pick-box">
+                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="2" y="6" width="20" height="14" rx="2"/>
+                            <path d="M2 10h20"/>
+                            <path d="M12 14v4"/>
+                            <path d="M9 17l3 3 3-3"/>
+                        </svg>
+                        <h3>Open Memory Card</h3>
+                        <p>Select the folder from your camera's SD card or any folder with video files</p>
+                        <label class="btn-primary review-pick-btn">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                            Choose Folder
+                            <input type="file" id="review-folder-input" webkitdirectory multiple hidden>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Step 2: Review player -->
+                <div id="review-player" hidden>
+                    <div class="review-progress-bar">
+                        <div class="review-progress-text">
+                            <span>Video <strong id="review-index">1</strong> of <strong id="review-total">0</strong></span>
+                            <span id="review-filename" class="review-filename"></span>
+                        </div>
+                        <div class="review-progress-track">
+                            <div class="review-progress-fill" id="review-progress-fill"></div>
+                        </div>
+                    </div>
+
+                    <div class="review-layout">
+                        <div class="review-video-wrap">
+                            <video id="review-video" controls></video>
+                            <div class="review-ocr-status" id="review-ocr-status" hidden>
+                                <span class="spinner-sm"></span> Extracting timestamp...
+                            </div>
+                        </div>
+
+                        <div class="review-form">
+                            <div class="form-section">
+                                <div class="form-section-label">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                    Timestamp
+                                </div>
+                                <div class="form-section-fields">
+                                    <div class="form-row">
+                                        <div class="form-group">
+                                            <label for="review-date">Date</label>
+                                            <input type="date" id="review-date">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="review-time">Time</label>
+                                            <input type="time" id="review-time">
+                                        </div>
+                                    </div>
+                                    <button type="button" class="btn-secondary btn-sm" id="review-ocr-btn">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10"/><path d="M7 12h10"/><path d="M7 16h6"/></svg>
+                                        Re-scan timestamp from frame
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="form-section">
+                                <div class="form-section-label">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                                    Species
+                                </div>
+                                <div class="form-section-fields">
+                                    <div class="form-group">
+                                        <label for="review-species">Species</label>
+                                        <input type="text" id="review-species" list="species-list" placeholder="e.g. Tiger, Leopard" autocomplete="off">
+                                    </div>
+                                    <div class="form-row">
+                                        <div class="form-group">
+                                            <label for="review-count">Individuals</label>
+                                            <input type="number" id="review-count" min="1" value="1">
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="review-behavior">Behavior</label>
+                                            <select id="review-behavior">
+                                                <option value="">— Select —</option>
+                                                <option value="Feeding">Feeding</option>
+                                                <option value="Resting">Resting</option>
+                                                <option value="Walking">Walking</option>
+                                                <option value="Running">Running</option>
+                                                <option value="Drinking">Drinking</option>
+                                                <option value="Grooming">Grooming</option>
+                                                <option value="Unknown">Unknown</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="review-notes">Notes <span class="label-hint">(optional)</span></label>
+                                        <input type="text" id="review-notes" placeholder="Quick note...">
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="review-actions">
+                                <button type="button" class="btn-secondary" id="review-skip-btn">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                                    Skip
+                                </button>
+                                <button type="button" class="btn-primary" id="review-save-btn" style="flex:1">
+                                    <span class="btn-text">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                        Save &amp; Upload
+                                    </span>
+                                    <span class="btn-loading" hidden><span class="spinner-sm"></span> Uploading...</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="review-nav">
+                        <button type="button" class="btn-secondary" id="review-prev-btn" disabled>
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                            Previous
+                        </button>
+                        <button type="button" class="btn-secondary" id="review-next-btn">
+                            Next
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                        </button>
+                    </div>
+
+                    <div class="review-summary" id="review-summary" hidden>
+                        <h3>Review Complete</h3>
+                        <p id="review-summary-text"></p>
+                        <button type="button" class="btn-primary" id="review-done-btn">Done — View Reports</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- ======= REPORTS VIEW ======= -->
         <section id="view-reports" class="view">
             <div class="view-container">
@@ -445,6 +601,7 @@
 
     <div id="toast" class="toast" hidden></div>
 
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

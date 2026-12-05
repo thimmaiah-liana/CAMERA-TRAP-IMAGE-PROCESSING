@@ -35,6 +35,8 @@ function doPost(e) {
         return respond(removeField(d.project, d.fieldName));
       case 'saveConfig':
         return respond(saveConfig(d.project, d.key, d.value));
+      case 'uploadVideo':
+        return respond(uploadVideo(d));
       case 'sendReport':
         return respond(sendReportEmail(d));
       default:
@@ -297,6 +299,58 @@ function saveConfig(project, key, value) {
   }
   sheet.appendRow([project, key, value || '']);
   return {status: 'success', message: 'Config saved'};
+}
+
+// ===== Video Upload =====
+
+function getOrCreateFolder(parent, name) {
+  var folders = parent.getFoldersByName(name);
+  if (folders.hasNext()) return folders.next();
+  return parent.createFolder(name);
+}
+
+function getProjectRootFolder(projectName) {
+  var rootFolders = DriveApp.getRootFolder().getFoldersByName('SnapWild');
+  var snapwildFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.getRootFolder().createFolder('SnapWild');
+  return getOrCreateFolder(snapwildFolder, projectName);
+}
+
+function uploadVideo(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  if (!d.species) return {status: 'error', message: 'Species is required'};
+  if (!d.fileData) return {status: 'error', message: 'No file data'};
+  if (!d.date) return {status: 'error', message: 'Date is required'};
+
+  try {
+    var projectFolder = getProjectRootFolder(d.project);
+    var dateFolder = getOrCreateFolder(projectFolder, d.date);
+    var speciesFolder = getOrCreateFolder(dateFolder, d.species);
+
+    var blob = Utilities.newBlob(Utilities.base64Decode(d.fileData), d.mimeType || 'video/mp4', d.fileName || 'video.mp4');
+    var file = speciesFolder.createFile(blob);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    var driveLink = file.getUrl();
+
+    var entryResult = addEntry({
+      action: 'add',
+      project: d.project,
+      date: d.date,
+      time: d.time || '',
+      species: d.species,
+      count: d.count || 1,
+      behavior: d.behavior || '',
+      feedingOn: '',
+      latitude: '',
+      longitude: '',
+      locationName: '',
+      mediaLink: driveLink,
+      notes: d.notes || ''
+    });
+
+    return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species};
+  } catch (err) {
+    return {status: 'error', message: 'Upload failed: ' + err.toString()};
+  }
 }
 
 // ===== Email Report =====
