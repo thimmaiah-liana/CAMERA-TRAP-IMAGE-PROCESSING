@@ -31,6 +31,10 @@
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
                     <span>Review</span>
                 </button>
+                <button class="nav-btn" data-view="gallery" type="button">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                    <span>Gallery</span>
+                </button>
                 <button class="nav-btn" data-view="reports" type="button">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
                     <span>Reports</span>
@@ -436,6 +440,46 @@
                         <p id="review-summary-text"></p>
                         <button type="button" class="btn-primary" id="review-done-btn">Done — View Reports</button>
                     </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======= GALLERY VIEW ======= -->
+        <section id="view-gallery" class="view">
+            <div class="view-container">
+                <div class="view-header">
+                    <div>
+                        <h2>Media Gallery</h2>
+                        <p>Browse and organize captured images &amp; videos</p>
+                    </div>
+                </div>
+
+                <div class="media-gallery-toolbar" id="gallery-toolbar">
+                    <select id="gallery-filter-species">
+                        <option value="">All Species</option>
+                    </select>
+                    <select id="gallery-filter-date">
+                        <option value="">All Dates</option>
+                    </select>
+                    <select id="gallery-sort">
+                        <option value="newest">Newest First</option>
+                        <option value="oldest">Oldest First</option>
+                        <option value="species">By Species</option>
+                    </select>
+                    <input type="text" id="gallery-search" placeholder="Search...">
+                    <span class="media-gallery-count" id="gallery-count"></span>
+                </div>
+
+                <div class="media-grid" id="media-grid"></div>
+
+                <div id="gallery-empty" class="empty-state-lg" hidden>
+                    <svg class="empty-illustration" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <rect x="15" y="25" width="90" height="70" rx="8" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/>
+                        <circle cx="40" cy="50" r="10" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"/>
+                        <polyline points="15,80 40,60 60,72 80,50 105,70" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.4"/>
+                    </svg>
+                    <h3>No media yet</h3>
+                    <p>Observations with image or video links will appear here. Add media links in entries or upload videos from the Review tab.</p>
                 </div>
             </div>
         </section>
