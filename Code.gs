@@ -309,10 +309,11 @@ function getOrCreateFolder(parent, name) {
   return parent.createFolder(name);
 }
 
+var DRIVE_ROOT_ID = '1tmK2SCehuJj2resEe3HJlXT4PL9Qm71V';
+
 function getProjectRootFolder(projectName) {
-  var rootFolders = DriveApp.getRootFolder().getFoldersByName('SnapWild');
-  var snapwildFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.getRootFolder().createFolder('SnapWild');
-  return getOrCreateFolder(snapwildFolder, projectName);
+  var rootFolder = DriveApp.getFolderById(DRIVE_ROOT_ID);
+  return getOrCreateFolder(rootFolder, projectName);
 }
 
 function uploadVideo(d) {
