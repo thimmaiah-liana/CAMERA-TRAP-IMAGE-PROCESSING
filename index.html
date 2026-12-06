@@ -319,12 +319,19 @@
                             <path d="M9 17l3 3 3-3"/>
                         </svg>
                         <h3>Open Memory Card</h3>
-                        <p>Select the folder from your camera's SD card or any folder with images and videos</p>
-                        <label class="btn-primary review-pick-btn">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                            Choose Folder
-                            <input type="file" id="review-folder-input" webkitdirectory multiple hidden>
-                        </label>
+                        <p>Select a folder or pick individual image and video files</p>
+                        <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+                            <label class="btn-primary review-pick-btn">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                                Choose Folder
+                                <input type="file" id="review-folder-input" webkitdirectory multiple hidden>
+                            </label>
+                            <label class="btn-secondary review-pick-btn" style="cursor:pointer;padding:10px 20px;font-weight:600">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+                                Choose Files
+                                <input type="file" id="review-files-input" multiple accept="image/*,video/*,.mp4,.avi,.mov,.mkv,.jpg,.jpeg,.png,.gif,.bmp,.tiff,.webp,.heic,.cr2,.nef,.arw,.dng" hidden>
+                            </label>
+                        </div>
                     </div>
                 </div>
 

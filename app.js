@@ -1700,33 +1700,44 @@
     ocrWorker: null
   };
 
-  function setupVideoReview() {
-    var folderInput = document.getElementById('review-folder-input');
-    folderInput.addEventListener('change', function (e) {
-      var allFiles = Array.from(e.target.files);
-      console.log('Total files in folder:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name; }));
-      reviewState.files = allFiles.filter(function (f) {
-        return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(f.name);
-      }).sort(function (a, b) {
-        return a.name.localeCompare(b.name);
-      });
-      console.log('Matched media files:', reviewState.files.length);
-
-      if (!reviewState.files.length) {
-        toast('No media files found (' + allFiles.length + ' total files scanned)', 'error');
-        return;
-      }
-
-      reviewState.currentIndex = 0;
-      reviewState.processed = 0;
-      reviewState.skipped = 0;
-      document.getElementById('review-pick').hidden = true;
-      document.getElementById('review-player').hidden = false;
-      document.getElementById('review-summary').hidden = true;
-      document.getElementById('review-total').textContent = reviewState.files.length;
-      loadReviewVideo(0);
-      toast(reviewState.files.length + ' media file(s) found', 'success');
+  function handleMediaFiles(fileList) {
+    var allFiles = Array.from(fileList);
+    console.log('Total files selected:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name + ' (' + f.type + ')'; }));
+    reviewState.files = allFiles.filter(function (f) {
+      return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(f.name)
+        || /^(image|video)\//i.test(f.type);
+    }).sort(function (a, b) {
+      return a.name.localeCompare(b.name);
     });
+    console.log('Matched media files:', reviewState.files.length);
+
+    if (!reviewState.files.length) {
+      toast('No media files found (' + allFiles.length + ' total files scanned)', 'error');
+      return;
+    }
+
+    reviewState.currentIndex = 0;
+    reviewState.processed = 0;
+    reviewState.skipped = 0;
+    document.getElementById('review-pick').hidden = true;
+    document.getElementById('review-player').hidden = false;
+    document.getElementById('review-summary').hidden = true;
+    document.getElementById('review-total').textContent = reviewState.files.length;
+    loadReviewVideo(0);
+    toast(reviewState.files.length + ' media file(s) found', 'success');
+  }
+
+  function setupVideoReview() {
+    document.getElementById('review-folder-input').addEventListener('change', function (e) {
+      handleMediaFiles(e.target.files);
+    });
+
+    var filesInput = document.getElementById('review-files-input');
+    if (filesInput) {
+      filesInput.addEventListener('change', function (e) {
+        handleMediaFiles(e.target.files);
+      });
+    }
 
     document.getElementById('review-prev-btn').addEventListener('click', function () {
       if (reviewState.currentIndex > 0) loadReviewVideo(reviewState.currentIndex - 1);
@@ -1757,7 +1768,8 @@
   }
 
   function isImageFile(file) {
-    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(file.name);
+    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(file.name)
+      || (file.type && /^image\//i.test(file.type));
   }
 
   function loadReviewVideo(index) {
