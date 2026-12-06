@@ -1705,13 +1705,13 @@
     folderInput.addEventListener('change', function (e) {
       var allFiles = Array.from(e.target.files);
       reviewState.files = allFiles.filter(function (f) {
-        return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp)$/i.test(f.name);
+        return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp)$/i.test(f.name);
       }).sort(function (a, b) {
         return a.name.localeCompare(b.name);
       });
 
       if (!reviewState.files.length) {
-        toast('No video files found in this folder', 'error');
+        toast('No media files found in this folder', 'error');
         return;
       }
 
@@ -1754,14 +1754,30 @@
     });
   }
 
+  function isImageFile(file) {
+    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp)$/i.test(file.name);
+  }
+
   function loadReviewVideo(index) {
     reviewState.currentIndex = index;
     var file = reviewState.files[index];
     var video = document.getElementById('review-video');
+    var img = document.getElementById('review-image');
+    var isImg = isImageFile(file);
 
     if (video.src && video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
-    video.src = URL.createObjectURL(file);
-    video.load();
+    if (img.src && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+
+    if (isImg) {
+      video.hidden = true;
+      img.hidden = false;
+      img.src = URL.createObjectURL(file);
+    } else {
+      img.hidden = true;
+      video.hidden = false;
+      video.src = URL.createObjectURL(file);
+      video.load();
+    }
 
     document.getElementById('review-index').textContent = index + 1;
     document.getElementById('review-filename').textContent = file.name;
@@ -1783,10 +1799,12 @@
     document.getElementById('review-time').value = String(fileMod.getHours()).padStart(2, '0') + ':' +
       String(fileMod.getMinutes()).padStart(2, '0');
 
-    video.addEventListener('loadeddata', function onLoaded() {
-      video.removeEventListener('loadeddata', onLoaded);
-      extractTimestampFromVideo();
-    });
+    if (!isImg) {
+      video.addEventListener('loadeddata', function onLoaded() {
+        video.removeEventListener('loadeddata', onLoaded);
+        extractTimestampFromVideo();
+      });
+    }
   }
 
   function extractTimestampFromVideo() {
@@ -1889,7 +1907,7 @@
         action: 'uploadVideo',
         project: state.currentProject,
         fileName: file.name,
-        mimeType: file.type || 'video/mp4',
+        mimeType: file.type || (isImageFile(file) ? 'image/jpeg' : 'video/mp4'),
         date: dateVal,
         time: timeVal,
         species: species,

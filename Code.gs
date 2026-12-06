@@ -327,8 +327,12 @@ function uploadVideo(d) {
     var dateFolder = getOrCreateFolder(projectFolder, d.date);
     var speciesFolder = getOrCreateFolder(dateFolder, d.species);
 
-    var blob = Utilities.newBlob(Utilities.base64Decode(d.fileData), d.mimeType || 'video/mp4', d.fileName || 'video.mp4');
-    var file = speciesFolder.createFile(blob);
+    var mimeType = d.mimeType || 'video/mp4';
+    var isImage = mimeType.indexOf('image/') === 0;
+    var mediaSubfolder = getOrCreateFolder(speciesFolder, isImage ? 'Images' : 'Videos');
+
+    var blob = Utilities.newBlob(Utilities.base64Decode(d.fileData), mimeType, d.fileName || (isImage ? 'image.jpg' : 'video.mp4'));
+    var file = mediaSubfolder.createFile(blob);
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     var driveLink = file.getUrl();
 
@@ -348,7 +352,7 @@ function uploadVideo(d) {
       notes: d.notes || ''
     });
 
-    return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species};
+    return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species + '/' + (isImage ? 'Images' : 'Videos')};
   } catch (err) {
     return {status: 'error', message: 'Upload failed: ' + err.toString()};
   }

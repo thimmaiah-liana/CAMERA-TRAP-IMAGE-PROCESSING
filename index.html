@@ -123,7 +123,7 @@
                         <div class="action-card-icon action-card-icon--review">
                             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
                         </div>
-                        <h3>Review Videos</h3>
+                        <h3>Review Media</h3>
                         <p>Browse memory card, tag species &amp; upload</p>
                     </button>
                     <button type="button" class="action-card" id="action-view-reports">
@@ -304,7 +304,7 @@
             <div class="view-container">
                 <div class="view-header">
                     <div>
-                        <h2>Review Videos</h2>
+                        <h2>Review Media</h2>
                         <p>Browse, tag and upload camera trap footage</p>
                     </div>
                 </div>
@@ -319,7 +319,7 @@
                             <path d="M9 17l3 3 3-3"/>
                         </svg>
                         <h3>Open Memory Card</h3>
-                        <p>Select the folder from your camera's SD card or any folder with video files</p>
+                        <p>Select the folder from your camera's SD card or any folder with images and videos</p>
                         <label class="btn-primary review-pick-btn">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                             Choose Folder
@@ -343,6 +343,7 @@
                     <div class="review-layout">
                         <div class="review-video-wrap">
                             <video id="review-video" controls></video>
+                            <img id="review-image" hidden style="max-width:100%;max-height:500px;border-radius:8px;object-fit:contain">
                             <div class="review-ocr-status" id="review-ocr-status" hidden>
                                 <span class="spinner-sm"></span> Extracting timestamp...
                             </div>
@@ -479,7 +480,7 @@
                         <polyline points="15,80 40,60 60,72 80,50 105,70" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.4"/>
                     </svg>
                     <h3>No media yet</h3>
-                    <p>Observations with image or video links will appear here. Add media links in entries or upload videos from the Review tab.</p>
+                    <p>Observations with image or video links will appear here. Add media links in entries or upload images/videos from the Review tab.</p>
                 </div>
             </div>
         </section>
