@@ -1704,14 +1704,16 @@
     var folderInput = document.getElementById('review-folder-input');
     folderInput.addEventListener('change', function (e) {
       var allFiles = Array.from(e.target.files);
+      console.log('Total files in folder:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name; }));
       reviewState.files = allFiles.filter(function (f) {
-        return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp)$/i.test(f.name);
+        return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(f.name);
       }).sort(function (a, b) {
         return a.name.localeCompare(b.name);
       });
+      console.log('Matched media files:', reviewState.files.length);
 
       if (!reviewState.files.length) {
-        toast('No media files found in this folder', 'error');
+        toast('No media files found (' + allFiles.length + ' total files scanned)', 'error');
         return;
       }
 
@@ -1723,7 +1725,7 @@
       document.getElementById('review-summary').hidden = true;
       document.getElementById('review-total').textContent = reviewState.files.length;
       loadReviewVideo(0);
-      toast(reviewState.files.length + ' video(s) found', 'success');
+      toast(reviewState.files.length + ' media file(s) found', 'success');
     });
 
     document.getElementById('review-prev-btn').addEventListener('click', function () {
@@ -1755,7 +1757,7 @@
   }
 
   function isImageFile(file) {
-    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp)$/i.test(file.name);
+    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(file.name);
   }
 
   function loadReviewVideo(index) {
