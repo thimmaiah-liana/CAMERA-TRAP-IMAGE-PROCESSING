@@ -1782,6 +1782,8 @@
     if (video.src && video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
     if (img.src && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
 
+    document.getElementById('review-media-type').textContent = isImg ? 'Image' : 'Video';
+
     if (isImg) {
       video.hidden = true;
       img.hidden = false;
