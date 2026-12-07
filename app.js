@@ -1847,7 +1847,21 @@
     cropCtx.drawImage(cropCanvas, 0, 0);
 
     if (typeof Tesseract === 'undefined') {
-      statusEl.hidden = true;
+      var script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+      script.onload = function () {
+        Tesseract.recognize(cropCanvas.toDataURL(), 'eng', {
+          logger: function () {}
+        }).then(function (result) {
+          statusEl.hidden = true;
+          var text = result.data.text || '';
+          parseTimestampFromOCR(text);
+        }).catch(function () {
+          statusEl.hidden = true;
+        });
+      };
+      script.onerror = function () { statusEl.hidden = true; };
+      document.head.appendChild(script);
       return;
     }
 
