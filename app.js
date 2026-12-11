@@ -71,6 +71,7 @@
     var img = document.getElementById('review-image');
     if (video && video.src && video.src.startsWith('blob:')) { URL.revokeObjectURL(video.src); video.removeAttribute('src'); }
     if (img && img.src && img.src.startsWith('blob:')) { URL.revokeObjectURL(img.src); img.removeAttribute('src'); }
+    cleanupMJPEG();
   }
 
   function showView(view) {
@@ -1786,6 +1787,129 @@
     ocrWorker: null
   };
 
+  var mjpegState = {
+    frames: [],
+    frameUrls: [],
+    currentFrame: 0,
+    interval: null,
+    playing: false,
+    totalFrames: 0
+  };
+
+  function cleanupMJPEG() {
+    if (mjpegState.interval) clearInterval(mjpegState.interval);
+    mjpegState.frameUrls.forEach(function (url) { URL.revokeObjectURL(url); });
+    mjpegState.frames = [];
+    mjpegState.frameUrls = [];
+    mjpegState.currentFrame = 0;
+    mjpegState.playing = false;
+    mjpegState.interval = null;
+    mjpegState.totalFrames = 0;
+    var ctrl = document.getElementById('mjpeg-controls');
+    if (ctrl) ctrl.style.display = 'none';
+  }
+
+  function extractMJPEGFrames(file, callback) {
+    var sliceSize = Math.min(file.size, 15 * 1024 * 1024);
+    var slice = file.slice(0, sliceSize);
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data = new Uint8Array(reader.result);
+      var frames = [];
+      var MAX_FRAMES = 500;
+      var i = 0;
+      while (i < data.length - 1 && frames.length < MAX_FRAMES) {
+        if (data[i] === 0xFF && data[i + 1] === 0xD8) {
+          var start = i;
+          i += 2;
+          while (i < data.length - 1) {
+            if (data[i] === 0xFF && data[i + 1] === 0xD9) {
+              var frameData = data.slice(start, i + 2);
+              if (frameData.length > 500) frames.push(frameData);
+              i += 2;
+              break;
+            }
+            i++;
+          }
+        } else {
+          i++;
+        }
+      }
+      callback(frames);
+    };
+    reader.onerror = function () { callback([]); };
+    reader.readAsArrayBuffer(slice);
+  }
+
+  function showMJPEGPreview(frames) {
+    var img = document.getElementById('review-image');
+    var video = document.getElementById('review-video');
+    video.hidden = true;
+    img.hidden = false;
+
+    mjpegState.frames = frames;
+    mjpegState.totalFrames = frames.length;
+    mjpegState.frameUrls = frames.map(function (f) {
+      return URL.createObjectURL(new Blob([f], { type: 'image/jpeg' }));
+    });
+    mjpegState.currentFrame = 0;
+    img.src = mjpegState.frameUrls[0];
+
+    var ctrl = document.getElementById('mjpeg-controls');
+    if (!ctrl) {
+      ctrl = document.createElement('div');
+      ctrl.id = 'mjpeg-controls';
+      ctrl.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface-alt,rgba(0,0,0,0.85));border-radius:0 0 10px 10px;color:var(--text,#fff);font-size:13px;margin-top:-4px;';
+      ctrl.innerHTML =
+        '<button id="mjpeg-play-btn" type="button" style="background:none;border:none;color:inherit;cursor:pointer;font-size:18px;padding:2px 4px" title="Play / Pause">&#9654;</button>' +
+        '<input type="range" id="mjpeg-scrubber" min="0" max="' + (frames.length - 1) + '" value="0" style="flex:1;accent-color:var(--primary,#2E7D61)">' +
+        '<span id="mjpeg-frame-info" style="min-width:70px;text-align:right;font-variant-numeric:tabular-nums">1 / ' + frames.length + '</span>';
+      var wrap = document.querySelector('.review-video-wrap');
+      if (wrap) wrap.appendChild(ctrl);
+    } else {
+      ctrl.style.display = 'flex';
+      var scrubber = document.getElementById('mjpeg-scrubber');
+      scrubber.max = frames.length - 1;
+      scrubber.value = 0;
+      document.getElementById('mjpeg-frame-info').textContent = '1 / ' + frames.length;
+      document.getElementById('mjpeg-play-btn').innerHTML = '&#9654;';
+    }
+
+    document.getElementById('mjpeg-play-btn').onclick = toggleMJPEGPlay;
+    document.getElementById('mjpeg-scrubber').oninput = function (e) {
+      mjpegState.currentFrame = parseInt(e.target.value);
+      img.src = mjpegState.frameUrls[mjpegState.currentFrame];
+      document.getElementById('mjpeg-frame-info').textContent = (mjpegState.currentFrame + 1) + ' / ' + mjpegState.totalFrames;
+    };
+
+    startMJPEGPlay();
+  }
+
+  function toggleMJPEGPlay() {
+    if (mjpegState.playing) stopMJPEGPlay(); else startMJPEGPlay();
+  }
+
+  function startMJPEGPlay() {
+    if (mjpegState.playing || !mjpegState.frameUrls.length) return;
+    mjpegState.playing = true;
+    document.getElementById('mjpeg-play-btn').innerHTML = '&#9646;&#9646;';
+    var img = document.getElementById('review-image');
+    mjpegState.interval = setInterval(function () {
+      mjpegState.currentFrame = (mjpegState.currentFrame + 1) % mjpegState.totalFrames;
+      img.src = mjpegState.frameUrls[mjpegState.currentFrame];
+      document.getElementById('mjpeg-frame-info').textContent = (mjpegState.currentFrame + 1) + ' / ' + mjpegState.totalFrames;
+      document.getElementById('mjpeg-scrubber').value = mjpegState.currentFrame;
+    }, 100);
+  }
+
+  function stopMJPEGPlay() {
+    mjpegState.playing = false;
+    if (mjpegState.interval) clearInterval(mjpegState.interval);
+    mjpegState.interval = null;
+    var btn = document.getElementById('mjpeg-play-btn');
+    if (btn) btn.innerHTML = '&#9654;';
+  }
+
   function handleMediaFiles(fileList) {
     var allFiles = Array.from(fileList);
     console.log('Total files selected:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name + ' (' + f.type + ')'; }));
@@ -1805,6 +1929,7 @@
     reviewState.currentIndex = 0;
     reviewState.processed = 0;
     reviewState.skipped = 0;
+    reviewState.serialNumber = state.observations.length || 0;
     document.getElementById('review-pick').hidden = true;
     document.getElementById('review-player').hidden = false;
     document.getElementById('review-summary').hidden = true;
@@ -1868,6 +1993,21 @@
 
     if (video.src && video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
     if (img.src && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+    cleanupMJPEG();
+    video.onerror = null;
+
+    var unsupportedEl = document.getElementById('review-unsupported');
+    if (!unsupportedEl) {
+      unsupportedEl = document.createElement('div');
+      unsupportedEl.id = 'review-unsupported';
+      unsupportedEl.style.cssText = 'display:none;background:var(--surface-alt,#1a2a24);border-radius:10px;padding:32px 24px;text-align:center;color:var(--text-secondary);';
+      unsupportedEl.innerHTML = '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom:12px;opacity:0.5"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>' +
+        '<p style="font-size:14px;margin:0 0 4px"><strong id="review-unsupported-name"></strong></p>' +
+        '<p id="review-unsupported-msg" style="font-size:13px;margin:0;opacity:0.7"></p>';
+      var wrap = document.querySelector('.review-video-wrap');
+      if (wrap) wrap.appendChild(unsupportedEl);
+    }
+    unsupportedEl.style.display = 'none';
 
     document.getElementById('review-media-type').textContent = isImg ? 'Image' : 'Video';
 
@@ -1878,7 +2018,29 @@
     } else {
       img.hidden = true;
       video.hidden = false;
-      video.src = URL.createObjectURL(file);
+
+      var blobUrl = URL.createObjectURL(file);
+      video.src = blobUrl;
+
+      video.onerror = function () {
+        video.hidden = true;
+        URL.revokeObjectURL(blobUrl);
+        unsupportedEl.style.display = 'block';
+        document.getElementById('review-unsupported-name').textContent = 'Extracting frames from ' + file.name + '...';
+        document.getElementById('review-unsupported-msg').textContent = 'Please wait';
+
+        extractMJPEGFrames(file, function (frames) {
+          if (frames.length > 2) {
+            unsupportedEl.style.display = 'none';
+            showMJPEGPreview(frames);
+          } else {
+            document.getElementById('review-unsupported-name').textContent = file.name;
+            document.getElementById('review-unsupported-msg').innerHTML =
+              'This format cannot be previewed in the browser.<br>You can still tag and upload it.';
+          }
+        });
+      };
+
       video.load();
     }
 
@@ -2001,13 +2163,29 @@
     }
   }
 
+  function buildRenamedFileName(date, location, species, serial, originalName) {
+    var ext = originalName.lastIndexOf('.') > -1
+      ? originalName.substring(originalName.lastIndexOf('.')).toLowerCase()
+      : '';
+    var safeName = function (s) {
+      return s.replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+    };
+    var dateClean = date.replace(/-/g, '');
+    var locClean = safeName(location || 'Unknown');
+    var specClean = safeName(species);
+    var serialStr = String(serial).padStart(4, '0');
+    return dateClean + '_' + locClean + '_' + specClean + '_' + serialStr + ext;
+  }
+
   function handleReviewSave() {
     var species = document.getElementById('review-species').value.trim();
     var dateVal = document.getElementById('review-date').value;
     var timeVal = document.getElementById('review-time').value;
+    var locationVal = document.getElementById('review-location').value.trim();
 
     if (!species) { toast('Please enter a species name', 'error'); return; }
     if (!dateVal) { toast('Please enter a date', 'error'); return; }
+    if (!locationVal) { toast('Please enter a location', 'error'); return; }
     if (!state.currentProject) { toast('No project selected', 'error'); return; }
 
     var file = reviewState.files[reviewState.currentIndex];
@@ -2016,6 +2194,9 @@
       toast('File too large (max 50 MB). Skipping ' + file.name, 'error');
       return;
     }
+
+    reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
+    var renamedFileName = buildRenamedFileName(dateVal, locationVal, species, reviewState.serialNumber, file.name);
 
     var btn = document.getElementById('review-save-btn');
     btn.disabled = true;
@@ -2029,13 +2210,14 @@
       var payload = {
         action: 'uploadVideo',
         project: state.currentProject,
-        fileName: file.name,
+        fileName: renamedFileName,
         mimeType: file.type || (isImageFile(file) ? 'image/jpeg' : 'video/mp4'),
         date: dateVal,
         time: timeVal,
         species: species,
         count: parseInt(document.getElementById('review-count').value) || 1,
         behavior: document.getElementById('review-behavior').value,
+        locationName: locationVal,
         notes: document.getElementById('review-notes').value.trim(),
         fileData: base64
       };
@@ -2047,13 +2229,14 @@
         .then(function (res) { return res.json(); })
         .then(function (result) {
           if (result.status === 'error') throw new Error(result.message);
-          toast('Uploaded & saved: ' + species, 'success');
+          toast('Uploaded as ' + renamedFileName, 'success');
           reviewState.processed++;
           state.dataFetched = false;
           advanceReview();
         })
         .catch(function (err) {
           toast('Upload failed: ' + err.message, 'error');
+          reviewState.serialNumber--;
         })
         .finally(function () {
           btn.disabled = false;
@@ -2064,6 +2247,7 @@
 
     reader.onerror = function () {
       toast('Could not read file', 'error');
+      reviewState.serialNumber--;
       btn.disabled = false;
       btn.querySelector('.btn-text').hidden = false;
       btn.querySelector('.btn-loading').hidden = true;

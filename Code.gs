@@ -394,7 +394,7 @@ function uploadVideo(d) {
       feedingOn: '',
       latitude: '',
       longitude: '',
-      locationName: '',
+      locationName: d.locationName || '',
       mediaLink: driveLink,
       notes: d.notes || ''
     });
