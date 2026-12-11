@@ -48,13 +48,7 @@
 
     showView('projects');
     document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
-    fetchProjects().then(function () {
-      if (state.currentProject && state.projects.some(function (p) { return p.name === state.currentProject; })) {
-        selectProject(state.currentProject);
-      } else {
-        showView('projects');
-      }
-    }).catch(function () {
+    fetchProjects().catch(function () {
       toast('Could not connect to server', 'error');
     });
   }
