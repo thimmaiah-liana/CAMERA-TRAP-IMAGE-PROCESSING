@@ -235,6 +235,24 @@ function addEntry(d) {
   var lastCol = sheet.getLastColumn();
   var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
 
+  // Add new columns for any custom fields not yet in the sheet
+  if (d.customFields) {
+    var headerSet = {};
+    for (var j = 0; j < headers.length; j++) headerSet[headers[j]] = true;
+    var newHeaders = [];
+    for (var key in d.customFields) {
+      if (d.customFields.hasOwnProperty(key) && !headerSet[key]) {
+        newHeaders.push(key);
+      }
+    }
+    if (newHeaders.length) {
+      var startCol = lastCol + 1;
+      sheet.getRange(1, startCol, 1, newHeaders.length).setValues([newHeaders]);
+      sheet.getRange(1, startCol, 1, newHeaders.length).setFontWeight("bold");
+      headers = headers.concat(newHeaders);
+    }
+  }
+
   var rowData = [];
   for (var i = 0; i < headers.length; i++) {
     var h = headers[i];
@@ -252,7 +270,7 @@ function addEntry(d) {
     else if (h === 'Timestamp') rowData.push(new Date().toISOString());
     else {
       var val = (d.customFields && d.customFields[h]) || '';
-      rowData.push(val);
+      rowData.push(sanitizeInput(val));
     }
   }
 
@@ -396,7 +414,8 @@ function uploadVideo(d) {
       longitude: '',
       locationName: d.locationName || '',
       mediaLink: driveLink,
-      notes: d.notes || ''
+      notes: d.notes || '',
+      customFields: d.customFields || {}
     });
 
     return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species + '/' + (isImage ? 'Images' : 'Videos')};

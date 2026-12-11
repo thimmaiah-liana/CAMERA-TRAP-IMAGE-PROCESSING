@@ -302,18 +302,29 @@
   }
 
   function renderCustomFieldInputs() {
-    var container = document.getElementById('custom-fields-container');
-    if (!state.customFields.length) {
-      container.innerHTML = '';
-      return;
+    var containers = [
+      document.getElementById('custom-fields-container'),
+      document.getElementById('review-custom-fields-container')
+    ];
+    var html = '';
+    if (state.customFields.length) {
+      html = state.customFields.map(function (f, i) {
+        var id = 'custom-' + f.replace(/[^a-zA-Z0-9]/g, '_');
+        return '<div class="form-group">' +
+          '<label for="' + id + '">' + escapeHtml(f) + ' <span class="label-hint">(custom)</span></label>' +
+          '<input type="text" id="' + id + '" data-custom-field="' + escapeHtml(f) + '">' +
+        '</div>';
+      }).join('');
     }
-    container.innerHTML = state.customFields.map(function (f) {
-      var id = 'custom-' + f.replace(/[^a-zA-Z0-9]/g, '_');
-      return '<div class="form-group">' +
-        '<label for="' + id + '">' + escapeHtml(f) + ' <span class="label-hint">(custom)</span></label>' +
-        '<input type="text" id="' + id + '" data-custom-field="' + escapeHtml(f) + '">' +
-      '</div>';
-    }).join('');
+    containers.forEach(function (c) {
+      if (c) {
+        c.innerHTML = html.replace(/id="custom-/g, function (m) {
+          return c.id === 'review-custom-fields-container' ? 'id="rev-custom-' : m;
+        }).replace(/for="custom-/g, function (m) {
+          return c.id === 'review-custom-fields-container' ? 'for="rev-custom-' : m;
+        });
+      }
+    });
   }
 
   function selectProject(name) {
@@ -2056,6 +2067,8 @@
     document.getElementById('review-count').value = '1';
     document.getElementById('review-behavior').value = '';
     document.getElementById('review-notes').value = '';
+    var revCustom = document.getElementById('review-custom-fields-container');
+    if (revCustom) revCustom.querySelectorAll('input').forEach(function (i) { i.value = ''; });
 
     var fileMod = new Date(file.lastModified);
     document.getElementById('review-date').value = fileMod.getFullYear() + '-' +
@@ -2262,6 +2275,14 @@
     reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
     var renamedFileName = buildRenamedFileName(dateVal, locationVal, species, reviewState.serialNumber, file.name);
 
+    var customFieldData = {};
+    var reviewContainer = document.getElementById('review-custom-fields-container');
+    if (reviewContainer) {
+      reviewContainer.querySelectorAll('[data-custom-field]').forEach(function (input) {
+        customFieldData[input.getAttribute('data-custom-field')] = input.value.trim();
+      });
+    }
+
     var payload = {
       action: 'uploadVideo',
       project: state.currentProject,
@@ -2273,7 +2294,8 @@
       count: parseInt(document.getElementById('review-count').value) || 1,
       behavior: document.getElementById('review-behavior').value,
       locationName: locationVal,
-      notes: document.getElementById('review-notes').value.trim()
+      notes: document.getElementById('review-notes').value.trim(),
+      customFields: Object.keys(customFieldData).length ? customFieldData : undefined
     };
 
     backgroundUpload(file, payload, renamedFileName);
