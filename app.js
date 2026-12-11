@@ -2177,6 +2177,70 @@
     return dateClean + '_' + locClean + '_' + specClean + '_' + serialStr + ext;
   }
 
+  var uploadQueue = { pending: 0, done: 0, failed: 0 };
+
+  function updateUploadStatus() {
+    var el = document.getElementById('upload-queue-status');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'upload-queue-status';
+      el.style.cssText = 'position:fixed;bottom:16px;right:16px;background:var(--surface,#1a2a24);border:1px solid var(--border-subtle,#2a3a34);border-radius:10px;padding:10px 16px;font-size:13px;color:var(--text-secondary,#aaa);z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.3)';
+      document.body.appendChild(el);
+    }
+    if (uploadQueue.pending > 0) {
+      el.style.display = 'block';
+      el.innerHTML = '<span class="spinner-sm" style="margin-right:6px"></span>Uploading ' + uploadQueue.pending + ' file' + (uploadQueue.pending > 1 ? 's' : '') + '...' +
+        (uploadQueue.done ? ' <span style="color:var(--accent,#4a7)">✓ ' + uploadQueue.done + ' done</span>' : '') +
+        (uploadQueue.failed ? ' <span style="color:#e55">✗ ' + uploadQueue.failed + ' failed</span>' : '');
+    } else if (uploadQueue.done > 0 || uploadQueue.failed > 0) {
+      el.style.display = 'block';
+      el.innerHTML = (uploadQueue.done ? '<span style="color:var(--accent,#4a7)">✓ ' + uploadQueue.done + ' uploaded</span>' : '') +
+        (uploadQueue.failed ? ' <span style="color:#e55">✗ ' + uploadQueue.failed + ' failed</span>' : '');
+      setTimeout(function () { el.style.display = 'none'; uploadQueue.done = 0; uploadQueue.failed = 0; }, 5000);
+    } else {
+      el.style.display = 'none';
+    }
+  }
+
+  function backgroundUpload(file, payload, renamedFileName) {
+    uploadQueue.pending++;
+    updateUploadStatus();
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      payload.fileData = reader.result.split(',')[1];
+
+      fetch(state.scriptUrl, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (result) {
+          if (result.status === 'error') throw new Error(result.message);
+          toast('Uploaded ' + renamedFileName, 'success');
+          uploadQueue.done++;
+          state.dataFetched = false;
+        })
+        .catch(function (err) {
+          toast('Upload failed: ' + renamedFileName + ' — ' + err.message, 'error');
+          uploadQueue.failed++;
+        })
+        .finally(function () {
+          uploadQueue.pending--;
+          updateUploadStatus();
+        });
+    };
+
+    reader.onerror = function () {
+      toast('Could not read ' + file.name, 'error');
+      uploadQueue.pending--;
+      uploadQueue.failed++;
+      updateUploadStatus();
+    };
+
+    reader.readAsDataURL(file);
+  }
+
   function handleReviewSave() {
     var species = document.getElementById('review-species').value.trim();
     var dateVal = document.getElementById('review-date').value;
@@ -2198,62 +2262,23 @@
     reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
     var renamedFileName = buildRenamedFileName(dateVal, locationVal, species, reviewState.serialNumber, file.name);
 
-    var btn = document.getElementById('review-save-btn');
-    btn.disabled = true;
-    btn.querySelector('.btn-text').hidden = true;
-    btn.querySelector('.btn-loading').hidden = false;
-
-    var reader = new FileReader();
-    reader.onload = function () {
-      var base64 = reader.result.split(',')[1];
-
-      var payload = {
-        action: 'uploadVideo',
-        project: state.currentProject,
-        fileName: renamedFileName,
-        mimeType: file.type || (isImageFile(file) ? 'image/jpeg' : 'video/mp4'),
-        date: dateVal,
-        time: timeVal,
-        species: species,
-        count: parseInt(document.getElementById('review-count').value) || 1,
-        behavior: document.getElementById('review-behavior').value,
-        locationName: locationVal,
-        notes: document.getElementById('review-notes').value.trim(),
-        fileData: base64
-      };
-
-      fetch(state.scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      })
-        .then(function (res) { return res.json(); })
-        .then(function (result) {
-          if (result.status === 'error') throw new Error(result.message);
-          toast('Uploaded as ' + renamedFileName, 'success');
-          reviewState.processed++;
-          state.dataFetched = false;
-          advanceReview();
-        })
-        .catch(function (err) {
-          toast('Upload failed: ' + err.message, 'error');
-          reviewState.serialNumber--;
-        })
-        .finally(function () {
-          btn.disabled = false;
-          btn.querySelector('.btn-text').hidden = false;
-          btn.querySelector('.btn-loading').hidden = true;
-        });
+    var payload = {
+      action: 'uploadVideo',
+      project: state.currentProject,
+      fileName: renamedFileName,
+      mimeType: file.type || (isImageFile(file) ? 'image/jpeg' : 'video/mp4'),
+      date: dateVal,
+      time: timeVal,
+      species: species,
+      count: parseInt(document.getElementById('review-count').value) || 1,
+      behavior: document.getElementById('review-behavior').value,
+      locationName: locationVal,
+      notes: document.getElementById('review-notes').value.trim()
     };
 
-    reader.onerror = function () {
-      toast('Could not read file', 'error');
-      reviewState.serialNumber--;
-      btn.disabled = false;
-      btn.querySelector('.btn-text').hidden = false;
-      btn.querySelector('.btn-loading').hidden = true;
-    };
-
-    reader.readAsDataURL(file);
+    backgroundUpload(file, payload, renamedFileName);
+    reviewState.processed++;
+    advanceReview();
   }
 
   function advanceReview() {
@@ -2261,7 +2286,6 @@
       loadReviewVideo(reviewState.currentIndex + 1);
     } else {
       document.getElementById('review-player').querySelector('.review-layout').hidden = true;
-      document.getElementById('review-nav').hidden = true;
       var summary = document.getElementById('review-summary');
       summary.hidden = false;
       var pLabel = reviewState.processed === 1 ? 'file' : 'files';
