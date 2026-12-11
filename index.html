@@ -354,6 +354,20 @@
                             <div class="review-ocr-status" id="review-ocr-status" hidden>
                                 <span class="spinner-sm"></span> Extracting timestamp...
                             </div>
+                            <div class="review-video-nav">
+                                <button type="button" class="btn-secondary btn-sm" id="review-prev-btn" disabled>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                                    Previous
+                                </button>
+                                <button type="button" class="btn-secondary btn-sm" id="review-skip-btn">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                                    Skip
+                                </button>
+                                <button type="button" class="btn-secondary btn-sm" id="review-next-btn">
+                                    Next
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                                </button>
+                            </div>
                         </div>
 
                         <div class="review-form">
@@ -429,10 +443,6 @@
                             </div>
 
                             <div class="review-actions">
-                                <button type="button" class="btn-secondary" id="review-skip-btn">
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-                                    Skip
-                                </button>
                                 <button type="button" class="btn-primary" id="review-save-btn" style="flex:1">
                                     <span class="btn-text">
                                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -442,17 +452,6 @@
                                 </button>
                             </div>
                         </div>
-                    </div>
-
-                    <div class="review-nav">
-                        <button type="button" class="btn-secondary" id="review-prev-btn" disabled>
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-                            Previous
-                        </button>
-                        <button type="button" class="btn-secondary" id="review-next-btn">
-                            Next
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-                        </button>
                     </div>
 
                     <div class="review-summary" id="review-summary" hidden>

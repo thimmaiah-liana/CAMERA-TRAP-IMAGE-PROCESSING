@@ -1873,6 +1873,13 @@ textarea { resize: vertical; }
     border-top: 1px solid var(--border-subtle);
 }
 
+.review-video-nav {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 12px;
+}
+
 .review-summary {
     text-align: center;
     padding: 40px 20px;
