@@ -2176,18 +2176,17 @@
     }
   }
 
-  function buildRenamedFileName(date, location, species, serial, originalName) {
+  function buildRenamedFileName(date, location, serial, originalName) {
     var ext = originalName.lastIndexOf('.') > -1
       ? originalName.substring(originalName.lastIndexOf('.')).toLowerCase()
       : '';
     var safeName = function (s) {
-      return s.replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+      return s.replace(/[^a-zA-Z0-9.]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
     };
     var dateClean = date.replace(/-/g, '');
     var locClean = safeName(location || 'Unknown');
-    var specClean = safeName(species);
     var serialStr = String(serial).padStart(4, '0');
-    return dateClean + '_' + locClean + '_' + specClean + '_' + serialStr + ext;
+    return dateClean + '_' + locClean + '_' + serialStr + ext;
   }
 
   var uploadQueue = { pending: 0, done: 0, failed: 0 };
@@ -2273,7 +2272,7 @@
     }
 
     reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
-    var renamedFileName = buildRenamedFileName(dateVal, locationVal, species, reviewState.serialNumber, file.name);
+    var renamedFileName = buildRenamedFileName(dateVal, locationVal, reviewState.serialNumber, file.name);
 
     var customFieldData = {};
     var reviewContainer = document.getElementById('review-custom-fields-container');
