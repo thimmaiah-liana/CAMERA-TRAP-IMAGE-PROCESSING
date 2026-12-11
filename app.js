@@ -21,6 +21,8 @@
   var tableSortCol = null;
   var tableSortAsc = true;
   var tableSearchQuery = '';
+  var tablePage = 0;
+  var TABLE_PAGE_SIZE = 50;
   var THEME_KEY = 'snapwild_color_theme';
   var emailList = [];
 
@@ -64,7 +66,15 @@
     });
   }
 
+  function cleanupReviewBlobs() {
+    var video = document.getElementById('review-video');
+    var img = document.getElementById('review-image');
+    if (video && video.src && video.src.startsWith('blob:')) { URL.revokeObjectURL(video.src); video.removeAttribute('src'); }
+    if (img && img.src && img.src.startsWith('blob:')) { URL.revokeObjectURL(img.src); img.removeAttribute('src'); }
+  }
+
   function showView(view) {
+    if (state.currentView === 'review' && view !== 'review') cleanupReviewBlobs();
     state.currentView = view;
 
     document.querySelectorAll('.view').forEach(function (el) { el.classList.remove('active'); });
@@ -104,10 +114,12 @@
   // ===== Project Picker =====
   function setupProjectPicker() {
     document.getElementById('switch-project-btn').addEventListener('click', function () {
+      if (!confirm('Switch project? Any unsaved review progress will be lost.')) return;
       state.currentProject = '';
       try { localStorage.removeItem(PROJECT_KEY); } catch (e) {}
       state.observations = [];
       state.dataFetched = false;
+      cleanupReviewBlobs();
       fetchProjects()
         .then(function () { showView('projects'); })
         .catch(function (err) { toast('Failed to load projects: ' + err.message, 'error'); });
@@ -502,6 +514,7 @@
 
     document.getElementById('table-search').addEventListener('input', debounce(function (e) {
       tableSearchQuery = e.target.value.trim().toLowerCase();
+      tablePage = 0;
       renderDataTable();
     }, 200));
   }
@@ -557,6 +570,27 @@
         if (result.status === 'error') throw new Error(result.message);
         return result;
       });
+  }
+
+  function deleteObservation(idx) {
+    fetch(state.scriptUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'deleteEntry',
+        project: state.currentProject,
+        rowIndex: idx
+      })
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'error') throw new Error(result.message);
+        toast('Observation deleted', 'success');
+        state.observations.splice(idx, 1);
+        updateRecentEntries();
+        if (state.currentView === 'reports') renderReports();
+        renderDataTable();
+      })
+      .catch(function (err) { toast('Delete failed: ' + err.message, 'error'); });
   }
 
   function normalizeRow(row) {
@@ -676,6 +710,8 @@
     chartJsLoading = true;
     var script = document.createElement('script');
     script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
+    script.integrity = 'sha512-L0Hl7Gu4AAdmH9XKbm8nrK0oCNpWmio/LT/MYgKtKME+MaDJQmP2zOTHP3E05DMrdkvvOGKPY/MkEBqMAVIg==';
+    script.crossOrigin = 'anonymous';
     script.onload = function () {
       chartJsLoaded = true; chartJsLoading = false;
       Chart.defaults.animation.duration = 800;
@@ -1068,6 +1104,7 @@
 
     var columns = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Location', 'Media', 'Notes'];
     state.customFields.forEach(function (f) { columns.push(f); });
+    columns.push('');
     var colCount = columns.length;
 
     thead.innerHTML = '<tr>' + columns.map(function (c) {
@@ -1088,15 +1125,22 @@
       });
     });
 
+    var totalFiltered = rows.length;
+    var totalPages = Math.max(1, Math.ceil(totalFiltered / TABLE_PAGE_SIZE));
+    if (tablePage >= totalPages) tablePage = totalPages - 1;
+    if (tablePage < 0) tablePage = 0;
+    var startIdx = tablePage * TABLE_PAGE_SIZE;
+    rows = rows.slice(startIdx, startIdx + TABLE_PAGE_SIZE);
+
     if (rowCountEl) {
       var total = state.observations.length;
-      var showing = rows.length;
       rowCountEl.textContent = tableSearchQuery
-        ? showing + ' of ' + total + ' rows'
+        ? totalFiltered + ' of ' + total + ' rows'
         : total + ' row' + (total !== 1 ? 's' : '');
+      if (totalPages > 1) rowCountEl.textContent += ' (page ' + (tablePage + 1) + '/' + totalPages + ')';
     }
 
-    if (!rows.length) {
+    if (!totalFiltered) {
       tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="table-empty">' +
         (tableSearchQuery ? 'No matching observations' : 'No observations recorded') + '</td></tr>';
       return;
@@ -1109,6 +1153,7 @@
       var behaviorCell = obs.behavior || '—';
       if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorCell += ' on ' + obs.feedingOn;
       var locCell = obs.locationName || (obs.latitude && obs.longitude ? obs.latitude + ', ' + obs.longitude : '—');
+      var origIdx = state.observations.indexOf(obs);
       var row = '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
@@ -1121,9 +1166,40 @@
       state.customFields.forEach(function (f) {
         row += '<td>' + escapeHtml(obs.custom[f] || '—') + '</td>';
       });
+      row += '<td><button class="btn-delete-row" data-idx="' + origIdx + '" title="Delete">&#10005;</button></td>';
       row += '</tr>';
       return row;
     }).join('');
+
+    tbody.querySelectorAll('.btn-delete-row').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var idx = parseInt(btn.getAttribute('data-idx'));
+        var obs = state.observations[idx];
+        if (!obs) return;
+        if (!confirm('Delete observation: ' + obs.species + ' on ' + obs.date + '?')) return;
+        deleteObservation(idx);
+      });
+    });
+
+    var paginationWrap = document.getElementById('table-pagination');
+    if (!paginationWrap) {
+      paginationWrap = document.createElement('div');
+      paginationWrap.id = 'table-pagination';
+      paginationWrap.className = 'table-pagination';
+      var tableWrap = document.querySelector('.table-wrap');
+      if (tableWrap) tableWrap.parentNode.insertBefore(paginationWrap, tableWrap.nextSibling);
+    }
+    if (totalPages > 1) {
+      paginationWrap.innerHTML =
+        '<button class="btn-secondary btn-sm" id="table-prev-page"' + (tablePage === 0 ? ' disabled' : '') + '>&larr; Prev</button>' +
+        '<span class="pagination-info">Page ' + (tablePage + 1) + ' of ' + totalPages + '</span>' +
+        '<button class="btn-secondary btn-sm" id="table-next-page"' + (tablePage >= totalPages - 1 ? ' disabled' : '') + '>Next &rarr;</button>';
+      document.getElementById('table-prev-page').addEventListener('click', function () { tablePage--; renderDataTable(); });
+      document.getElementById('table-next-page').addEventListener('click', function () { tablePage++; renderDataTable(); });
+      paginationWrap.hidden = false;
+    } else {
+      paginationWrap.hidden = true;
+    }
   }
 
   function exportCSV() {
@@ -1198,7 +1274,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function debounce(fn, ms) {
@@ -1245,6 +1322,20 @@
     applyColorTheme(saved);
   }
 
+  function updateDarkModeSvg() {
+    var primary = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
+    var hex = encodeURIComponent(primary);
+    var svg = "url(\"data:image/svg+xml,%3Csvg width='400' height='400' xmlns='http://www.w3.org/2000/svg'%3E" +
+      "%3Cpath d='M0 200 Q100 180 200 200 T400 200' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.06'/%3E" +
+      "%3Cpath d='M0 160 Q120 140 200 160 T400 160' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.04'/%3E" +
+      "%3Cpath d='M0 240 Q80 260 200 240 T400 240' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.05'/%3E" +
+      "%3Cpath d='M0 120 Q150 100 200 120 T400 120' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.03'/%3E" +
+      "%3Cpath d='M0 280 Q100 300 200 280 T400 280' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.04'/%3E" +
+      "%3Cpath d='M0 80 Q130 60 200 80 T400 80' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.03'/%3E" +
+      "%3Cpath d='M0 320 Q110 340 200 320 T400 320' fill='none' stroke='" + hex + "' stroke-width='0.5' opacity='0.03'/%3E%3C/svg%3E\")";
+    document.body.style.backgroundImage = svg;
+  }
+
   function applyColorTheme(theme) {
     document.documentElement.setAttribute('data-color-theme', theme);
     try { localStorage.setItem(THEME_KEY, theme); } catch (e) {}
@@ -1252,6 +1343,7 @@
     swatches.forEach(function (s) {
       s.classList.toggle('active', s.getAttribute('data-color-theme') === theme);
     });
+    requestAnimationFrame(updateDarkModeSvg);
   }
 
   function setupThemePicker() {
@@ -1742,6 +1834,7 @@
     });
 
     document.getElementById('review-skip-btn').addEventListener('click', function () {
+      if (!confirm('Skip this file without saving?')) return;
       reviewState.skipped++;
       advanceReview();
     });
@@ -1918,6 +2011,12 @@
     if (!state.currentProject) { toast('No project selected', 'error'); return; }
 
     var file = reviewState.files[reviewState.currentIndex];
+    var MAX_FILE_SIZE = 50 * 1024 * 1024;
+    if (file.size > MAX_FILE_SIZE) {
+      toast('File too large (max 50 MB). Skipping ' + file.name, 'error');
+      return;
+    }
+
     var btn = document.getElementById('review-save-btn');
     btn.disabled = true;
     btn.querySelector('.btn-text').hidden = true;
@@ -1981,8 +2080,10 @@
       document.getElementById('review-nav').hidden = true;
       var summary = document.getElementById('review-summary');
       summary.hidden = false;
+      var pLabel = reviewState.processed === 1 ? 'file' : 'files';
+      var sLabel = reviewState.skipped === 1 ? 'file' : 'files';
       document.getElementById('review-summary-text').textContent =
-        'Processed ' + reviewState.processed + ' video(s), skipped ' + reviewState.skipped + '.';
+        'Processed ' + reviewState.processed + ' ' + pLabel + ', skipped ' + reviewState.skipped + ' ' + sLabel + '.';
     }
   }
 

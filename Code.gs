@@ -37,6 +37,10 @@ function doPost(e) {
         return respond(saveConfig(d.project, d.key, d.value));
       case 'uploadVideo':
         return respond(uploadVideo(d));
+      case 'deleteEntry':
+        return respond(deleteEntry(d));
+      case 'editEntry':
+        return respond(editEntry(d));
       case 'sendReport':
         return respond(sendReportEmail(d));
       default:
@@ -234,17 +238,17 @@ function addEntry(d) {
   var rowData = [];
   for (var i = 0; i < headers.length; i++) {
     var h = headers[i];
-    if (h === 'Date') rowData.push(d.date || '');
-    else if (h === 'Time') rowData.push(d.time || '');
-    else if (h === 'Species') rowData.push(d.species || '');
+    if (h === 'Date') rowData.push(sanitizeInput(d.date));
+    else if (h === 'Time') rowData.push(sanitizeInput(d.time));
+    else if (h === 'Species') rowData.push(sanitizeInput(d.species));
     else if (h === 'Count') rowData.push(parseInt(d.count) || 1);
-    else if (h === 'Behavior') rowData.push(d.behavior || '');
-    else if (h === 'Feeding On') rowData.push(d.feedingOn || '');
-    else if (h === 'Latitude') rowData.push(d.latitude || '');
-    else if (h === 'Longitude') rowData.push(d.longitude || '');
-    else if (h === 'Location Name') rowData.push(d.locationName || '');
+    else if (h === 'Behavior') rowData.push(sanitizeInput(d.behavior));
+    else if (h === 'Feeding On') rowData.push(sanitizeInput(d.feedingOn));
+    else if (h === 'Latitude') rowData.push(sanitizeInput(d.latitude));
+    else if (h === 'Longitude') rowData.push(sanitizeInput(d.longitude));
+    else if (h === 'Location Name') rowData.push(sanitizeInput(d.locationName));
     else if (h === 'Media Link') rowData.push(d.mediaLink || '');
-    else if (h === 'Notes') rowData.push(d.notes || '');
+    else if (h === 'Notes') rowData.push(sanitizeInput(d.notes));
     else if (h === 'Timestamp') rowData.push(new Date().toISOString());
     else {
       var val = (d.customFields && d.customFields[h]) || '';
@@ -254,6 +258,48 @@ function addEntry(d) {
 
   sheet.appendRow(rowData);
   return {status: 'success', message: 'Entry added'};
+}
+
+function sanitizeInput(val) {
+  if (val === null || val === undefined) return '';
+  var s = String(val).trim();
+  s = s.replace(/[<>]/g, '');
+  if (s.length > 1000) s = s.substring(0, 1000);
+  return s;
+}
+
+function deleteEntry(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  if (!d.rowIndex && d.rowIndex !== 0) return {status: 'error', message: 'Row index is required'};
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(d.project);
+  if (!sheet) return {status: 'error', message: 'Project not found'};
+  var sheetRow = parseInt(d.rowIndex) + 2;
+  if (sheetRow < 2 || sheetRow > sheet.getLastRow()) return {status: 'error', message: 'Invalid row'};
+  sheet.deleteRow(sheetRow);
+  return {status: 'success', message: 'Entry deleted'};
+}
+
+function editEntry(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  if (!d.rowIndex && d.rowIndex !== 0) return {status: 'error', message: 'Row index is required'};
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(d.project);
+  if (!sheet) return {status: 'error', message: 'Project not found'};
+  var sheetRow = parseInt(d.rowIndex) + 2;
+  if (sheetRow < 2 || sheetRow > sheet.getLastRow()) return {status: 'error', message: 'Invalid row'};
+  var lastCol = sheet.getLastColumn();
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  for (var i = 0; i < headers.length; i++) {
+    var h = headers[i];
+    if (h === 'Date' && d.date !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.date));
+    else if (h === 'Time' && d.time !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.time));
+    else if (h === 'Species' && d.species !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.species));
+    else if (h === 'Count' && d.count !== undefined) sheet.getRange(sheetRow, i + 1).setValue(parseInt(d.count) || 1);
+    else if (h === 'Behavior' && d.behavior !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.behavior));
+    else if (h === 'Notes' && d.notes !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.notes));
+  }
+  return {status: 'success', message: 'Entry updated'};
 }
 
 // ===== Config (stored in _config sheet) =====
@@ -320,6 +366,7 @@ function uploadVideo(d) {
   if (!d.project) return {status: 'error', message: 'Project is required'};
   if (!d.species) return {status: 'error', message: 'Species is required'};
   if (!d.fileData) return {status: 'error', message: 'No file data'};
+  if (d.fileData.length > 70000000) return {status: 'error', message: 'File too large (max ~50MB)'};
   if (!d.date) return {status: 'error', message: 'Date is required'};
 
   try {
@@ -363,6 +410,11 @@ function uploadVideo(d) {
 function sendReportEmail(d) {
   if (!d.emails || !d.emails.length) return {status: 'error', message: 'No recipients specified'};
   if (!d.subject) return {status: 'error', message: 'Subject is required'};
+  var emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  for (var e = 0; e < d.emails.length; e++) {
+    if (!emailRegex.test(d.emails[e])) return {status: 'error', message: 'Invalid email: ' + d.emails[e]};
+  }
+  if (d.emails.length > 10) return {status: 'error', message: 'Maximum 10 recipients allowed'};
   var body = d.htmlBody || '<p>No report content available.</p>';
   var errors = [];
   for (var i = 0; i < d.emails.length; i++) {
