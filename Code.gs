@@ -1,4 +1,4 @@
-var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Latitude", "Longitude", "Location Name", "Media Link", "Notes", "Timestamp"];
+var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Latitude", "Longitude", "Location Name", "Media Link", "Notes", "Timestamp", "Featured"];
 
 function doGet(e) {
   try {
@@ -268,6 +268,7 @@ function addEntry(d) {
     else if (h === 'Media Link') rowData.push(d.mediaLink || '');
     else if (h === 'Notes') rowData.push(sanitizeInput(d.notes));
     else if (h === 'Timestamp') rowData.push(new Date().toISOString());
+    else if (h === 'Featured') rowData.push(d.featured ? 'Yes' : '');
     else {
       var val = (d.customFields && d.customFields[h]) || '';
       rowData.push(sanitizeInput(val));
@@ -415,7 +416,8 @@ function uploadVideo(d) {
       locationName: d.locationName || '',
       mediaLink: driveLink,
       notes: d.notes || '',
-      customFields: d.customFields || {}
+      customFields: d.customFields || {},
+      featured: d.featured || false
     });
 
     return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species + '/' + (isImage ? 'Images' : 'Videos')};

@@ -2085,3 +2085,97 @@ textarea { resize: vertical; }
     .media-gallery-toolbar { flex-direction: column; align-items: stretch; }
     .media-gallery-count { margin-left: 0; }
 }
+
+/* ===== Star / Featured Button ===== */
+.btn-star {
+    display: flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 2px solid var(--border); background: var(--surface);
+    color: var(--text-secondary); cursor: pointer; transition: all 0.2s;
+    flex-shrink: 0;
+}
+.btn-star:hover { border-color: #F59E0B; color: #F59E0B; }
+.btn-star.starred {
+    background: #F59E0B; border-color: #F59E0B; color: #fff;
+}
+.btn-star.starred svg { fill: #fff; }
+
+/* ===== Report Period Tabs ===== */
+.report-filters {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    margin-bottom: 20px;
+}
+.report-period-tabs {
+    display: flex; gap: 4px; background: var(--surface-alt, var(--bg));
+    border-radius: 8px; padding: 3px; border: 1px solid var(--border);
+}
+.period-tab {
+    padding: 6px 16px; border: none; border-radius: 6px;
+    background: transparent; color: var(--text-secondary);
+    font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+}
+.period-tab:hover { color: var(--text); }
+.period-tab.active {
+    background: var(--primary); color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+}
+.report-custom-range {
+    display: flex; gap: 8px; align-items: center;
+}
+.report-custom-range input[type="month"] {
+    padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface); color: var(--text); font-family: 'Inter', sans-serif;
+    font-size: 13px;
+}
+.report-period-label {
+    font-size: 14px; color: var(--text-secondary); font-weight: 500;
+    margin-left: auto;
+}
+
+/* ===== Featured Media Grid ===== */
+.featured-section .section-title {
+    display: flex; align-items: center; gap: 8px; color: #F59E0B;
+}
+.featured-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px; margin-top: 12px;
+}
+.featured-card {
+    background: var(--surface); border-radius: 12px;
+    border: 2px solid #F59E0B33;
+    overflow: hidden; transition: transform 0.2s, box-shadow 0.2s;
+}
+.featured-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.15);
+}
+.featured-card-media {
+    position: relative; width: 100%; aspect-ratio: 16/10;
+    background: var(--bg); overflow: hidden;
+}
+.featured-card-media img,
+.featured-card-media video {
+    width: 100%; height: 100%; object-fit: cover;
+}
+.featured-card-star {
+    position: absolute; top: 8px; right: 8px;
+    color: #F59E0B; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.3));
+}
+.featured-card-info {
+    padding: 12px 14px;
+}
+.featured-card-species {
+    font-weight: 600; font-size: 15px; color: var(--text);
+}
+.featured-card-meta {
+    font-size: 12px; color: var(--text-secondary); margin-top: 4px;
+    display: flex; gap: 8px; flex-wrap: wrap;
+}
+.featured-card-meta span { display: flex; align-items: center; gap: 3px; }
+
+@media (max-width: 640px) {
+    .report-filters { flex-direction: column; align-items: stretch; }
+    .report-period-tabs { overflow-x: auto; }
+    .featured-grid { grid-template-columns: 1fr; }
+}

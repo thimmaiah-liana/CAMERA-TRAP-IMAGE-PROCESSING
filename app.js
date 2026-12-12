@@ -639,6 +639,7 @@
       mediaLink: (row['Media Link'] || '').toString().trim(),
       notes: (row['Notes'] || '').toString().trim(),
       timestamp: row['Timestamp'] || '',
+      featured: (row['Featured'] || '').toString().trim().toLowerCase() === 'yes',
       custom: {}
     };
 
@@ -721,9 +722,7 @@
     if (chartJsLoading) { setTimeout(function () { loadChartJs(callback); }, 100); return; }
     chartJsLoading = true;
     var script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js';
-    script.integrity = 'sha512-L0Hl7Gu4AAdmH9XKbm8nrK0oCNpWmio/LT/MYgKtKME+MaDJQmP2zOTHP3E05DMrdkvvOGKPY/MkEBqMAVIg==';
-    script.crossOrigin = 'anonymous';
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js';
     script.onload = function () {
       chartJsLoaded = true; chartJsLoading = false;
       Chart.defaults.animation.duration = 800;
@@ -760,17 +759,19 @@
     contentEl.hidden = false;
 
     renderKPIs();
+    renderFeaturedMedia();
     renderDataTable();
     renderGallery();
     loadChartJs(function () {
       renderSpeciesChart();
       renderActivityChart();
       renderTimelineChart();
+      renderSpeciesActivityChart();
     });
   }
 
   function renderKPIs() {
-    var obs = state.observations;
+    var obs = getFilteredObservations();
     var totalObs = obs.length;
     var speciesSet = {};
     var totalIndiv = 0;
@@ -841,7 +842,7 @@
 
   function renderSpeciesChart() {
     var speciesCounts = {};
-    state.observations.forEach(function (o) {
+    getFilteredObservations().forEach(function (o) {
       if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
     });
 
@@ -905,7 +906,7 @@
 
   function renderActivityChart() {
     var hourCounts = new Array(24).fill(0);
-    state.observations.forEach(function (o) {
+    getFilteredObservations().forEach(function (o) {
       if (o.time) {
         var hour = parseInt(o.time.split(':')[0]);
         if (!isNaN(hour) && hour >= 0 && hour < 24) hourCounts[hour]++;
@@ -977,7 +978,7 @@
 
   function renderTimelineChart() {
     var dateCounts = {};
-    state.observations.forEach(function (o) {
+    getFilteredObservations().forEach(function (o) {
       if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1;
     });
 
@@ -1048,11 +1049,104 @@
     });
   }
 
+  function renderSpeciesActivityChart() {
+    var obs = getFilteredObservations();
+    var speciesHours = {};
+    obs.forEach(function (o) {
+      if (!o.species || !o.time) return;
+      var hour = parseInt(o.time.split(':')[0]);
+      if (isNaN(hour) || hour < 0 || hour >= 24) return;
+      if (!speciesHours[o.species]) speciesHours[o.species] = new Array(24).fill(0);
+      speciesHours[o.species][hour] += o.count;
+    });
+
+    var speciesNames = Object.keys(speciesHours);
+    if (!speciesNames.length) return;
+
+    speciesNames.sort(function (a, b) {
+      var sa = speciesHours[a].reduce(function (s, v) { return s + v; }, 0);
+      var sb = speciesHours[b].reduce(function (s, v) { return s + v; }, 0);
+      return sb - sa;
+    });
+
+    var top = speciesNames.slice(0, 8);
+    var c = getChartColors();
+    var labels = [];
+    for (var h = 0; h < 24; h++) labels.push(String(h).padStart(2, '0') + ':00');
+
+    var datasets = top.map(function (sp, i) {
+      return {
+        label: sp,
+        data: speciesHours[sp],
+        borderColor: c.categorical[i % c.categorical.length],
+        backgroundColor: c.categorical[i % c.categorical.length] + '22',
+        borderWidth: 2,
+        fill: false,
+        tension: 0.3,
+        pointRadius: 3,
+        pointHoverRadius: 6
+      };
+    });
+
+    if (charts.speciesActivity) charts.speciesActivity.destroy();
+
+    charts.speciesActivity = new Chart(document.getElementById('chart-species-activity'), {
+      type: 'line',
+      data: { labels: labels, datasets: datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'top',
+            labels: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 11 },
+              boxWidth: 12, padding: 12
+            }
+          },
+          tooltip: {
+            backgroundColor: c.text,
+            titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 12 },
+            cornerRadius: 6, padding: 10,
+            callbacks: {
+              label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y + ' detections'; }
+            }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: {
+              color: c.textSecondary,
+              font: { family: "'Inter', sans-serif", size: 10 },
+              maxRotation: 0,
+              callback: function (val, i) { return i % 3 === 0 ? labels[i] : ''; }
+            },
+            border: { display: false }
+          },
+          y: {
+            grid: { color: c.grid, drawBorder: false },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, stepSize: 1 },
+            beginAtZero: true,
+            border: { display: false },
+            title: { display: true, text: 'Detections', color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 } }
+          }
+        }
+      }
+    });
+
+    document.getElementById('chart-species-activity').parentElement.style.height = '300px';
+  }
+
   function renderGallery() {
     var section = document.getElementById('gallery-section');
     var grid = document.getElementById('gallery-grid');
 
-    var withMedia = state.observations.filter(function (o) {
+    var withMedia = getFilteredObservations().filter(function (o) {
       return o.mediaLink && getThumbnailUrl(o.mediaLink);
     }).slice().reverse().slice(0, 8);
 
@@ -1069,6 +1163,46 @@
         '<img class="gallery-img" src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">' +
         '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
       '</a>';
+    }).join('');
+  }
+
+  function renderFeaturedMedia() {
+    var section = document.getElementById('featured-section');
+    var grid = document.getElementById('featured-grid');
+    if (!section || !grid) return;
+
+    var featured = getFilteredObservations().filter(function (o) {
+      return o.featured && o.mediaLink;
+    }).slice().reverse();
+
+    if (!featured.length) {
+      section.hidden = true;
+      return;
+    }
+
+    section.hidden = false;
+    grid.innerHTML = featured.map(function (obs) {
+      var thumb = getThumbnailUrl(obs.mediaLink);
+      var isVideo = obs.mediaLink.toLowerCase().indexOf('video') > -1 ||
+        /\.(mp4|avi|mov|mkv)$/i.test(obs.mediaLink);
+      var mediaEl = thumb
+        ? '<img src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">'
+        : '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary)">' + (isVideo ? 'Video' : 'Media') + '</div>';
+
+      return '<a class="featured-card" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">' +
+        '<div class="featured-card-media">' + mediaEl +
+        '<div class="featured-card-star"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div>' +
+        '</div>' +
+        '<div class="featured-card-info">' +
+        '<div class="featured-card-species">' + escapeHtml(obs.species) + '</div>' +
+        '<div class="featured-card-meta">' +
+        '<span>' + escapeHtml(formatDate(obs.date)) + '</span>' +
+        '<span>' + obs.count + ' ind.</span>' +
+        (obs.locationName ? '<span>' + escapeHtml(obs.locationName) + '</span>' : '') +
+        (obs.behavior ? '<span>' + escapeHtml(obs.behavior) + '</span>' : '') +
+        '</div>' +
+        (obs.notes ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:4px">' + escapeHtml(obs.notes) + '</div>' : '') +
+        '</div></a>';
     }).join('');
   }
 
@@ -1097,7 +1231,7 @@
     var tbody = document.getElementById('data-tbody');
     var rowCountEl = document.getElementById('table-row-count');
 
-    var rows = state.observations.slice().reverse();
+    var rows = getFilteredObservations().slice().reverse();
 
     if (tableSearchQuery) {
       rows = rows.filter(function (obs) { return getObsText(obs).indexOf(tableSearchQuery) > -1; });
@@ -1392,24 +1526,84 @@
   }
 
   // ===== Report Actions =====
+  var reportPeriod = 'all';
+  var reportCustomMonth = '';
+
+  function getFilteredObservations() {
+    var obs = state.observations;
+    if (reportPeriod === 'all') return obs;
+    var now = new Date();
+    var year = now.getFullYear();
+    var month = String(now.getMonth() + 1).padStart(2, '0');
+    if (reportPeriod === 'year') {
+      return obs.filter(function (o) { return o.date && o.date.substring(0, 4) === String(year); });
+    }
+    if (reportPeriod === 'month') {
+      var prefix = year + '-' + month;
+      return obs.filter(function (o) { return o.date && o.date.substring(0, 7) === prefix; });
+    }
+    if (reportPeriod === 'custom' && reportCustomMonth) {
+      return obs.filter(function (o) { return o.date && o.date.substring(0, 7) === reportCustomMonth; });
+    }
+    return obs;
+  }
+
+  function getReportPeriodLabel() {
+    if (reportPeriod === 'all') return 'All Time';
+    if (reportPeriod === 'year') return 'Year ' + new Date().getFullYear();
+    if (reportPeriod === 'month') {
+      var now = new Date();
+      return now.toLocaleString('default', { month: 'long', year: 'numeric' });
+    }
+    if (reportPeriod === 'custom' && reportCustomMonth) {
+      var parts = reportCustomMonth.split('-');
+      var d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1);
+      return d.toLocaleString('default', { month: 'long', year: 'numeric' });
+    }
+    return '';
+  }
+
   function setupReportActions() {
     var dlBtn = document.getElementById('download-report-btn');
     var emailBtn = document.getElementById('email-report-btn');
     if (dlBtn) dlBtn.addEventListener('click', generateHTMLReport);
     if (emailBtn) emailBtn.addEventListener('click', openEmailModal);
+
+    var tabs = document.querySelectorAll('.period-tab');
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        tabs.forEach(function (t) { t.classList.remove('active'); });
+        tab.classList.add('active');
+        reportPeriod = tab.getAttribute('data-period');
+        var customRange = document.getElementById('report-custom-range');
+        customRange.hidden = reportPeriod !== 'custom';
+        if (reportPeriod !== 'custom') renderReports();
+      });
+    });
+
+    var applyBtn = document.getElementById('report-apply-range');
+    if (applyBtn) {
+      applyBtn.addEventListener('click', function () {
+        reportCustomMonth = document.getElementById('report-month-picker').value;
+        if (reportCustomMonth) renderReports();
+      });
+    }
   }
 
   function generateHTMLReport() {
-    if (!state.observations.length) {
-      toast('No data to generate report', 'error');
+    var obs = getFilteredObservations();
+    if (!obs.length) {
+      toast('No data for the selected period', 'error');
       return;
     }
 
-    var obs = state.observations;
+    var periodLabel = getReportPeriodLabel();
     var speciesCounts = {};
     var totalIndiv = 0;
     var hourCounts = new Array(24).fill(0);
     var dateSet = {};
+    var locationCounts = {};
+    var behaviorCounts = {};
 
     obs.forEach(function (o) {
       if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
@@ -1419,6 +1613,8 @@
         var h = parseInt(o.time.split(':')[0]);
         if (!isNaN(h) && h >= 0 && h < 24) hourCounts[h]++;
       }
+      if (o.locationName) locationCounts[o.locationName] = (locationCounts[o.locationName] || 0) + 1;
+      if (o.behavior) behaviorCounts[o.behavior] = (behaviorCounts[o.behavior] || 0) + 1;
     });
 
     var speciesEntries = Object.entries(speciesCounts).sort(function (a, b) { return b[1] - a[1]; });
@@ -1432,28 +1628,50 @@
     var timelineDates = Object.keys(dateCounts).sort();
     var timelineCounts = timelineDates.map(function (d) { return dateCounts[d]; });
 
-    var mediaItems = obs.filter(function (o) {
-      return o.mediaLink && getThumbnailUrl(o.mediaLink);
-    }).slice().reverse().slice(0, 12);
-
-    var galleryHtml = '';
-    if (mediaItems.length) {
-      galleryHtml = '<h2>Media Gallery</h2><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-bottom:32px">';
-      mediaItems.forEach(function (o) {
+    var featuredObs = obs.filter(function (o) { return o.featured && o.mediaLink; }).slice().reverse();
+    var featuredHtml = '';
+    if (featuredObs.length) {
+      featuredHtml = '<h2 style="color:#D97706;border-color:#F59E0B">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="#F59E0B" style="vertical-align:middle;margin-right:6px"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
+        'Featured Media</h2>' +
+        '<div class="featured">';
+      featuredObs.forEach(function (o) {
         var thumb = getThumbnailUrl(o.mediaLink);
-        galleryHtml += '<div style="border-radius:8px;overflow:hidden;border:1px solid #ddd">' +
-          '<a href="' + escapeHtml(o.mediaLink) + '" target="_blank" style="display:block">' +
-          '<img src="' + escapeHtml(thumb) + '" style="width:100%;height:150px;object-fit:cover;display:block" onerror="this.style.display=\'none\'" alt="' + escapeHtml(o.species) + '">' +
-          '</a><div style="padding:8px;font-size:13px"><strong>' + escapeHtml(o.species) + '</strong><br>' +
-          escapeHtml(o.date) + ' &middot; ' + o.count + ' ind.</div></div>';
+        featuredHtml += '<div class="feat-card">' +
+          (thumb ? '<a href="' + escapeHtml(o.mediaLink) + '" target="_blank"><img src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(o.species) + '" onerror="this.style.display=\'none\'"></a>' : '') +
+          '<div class="feat-info"><strong>' + escapeHtml(o.species) + '</strong>' +
+          '<span>' + escapeHtml(o.date) + ' &middot; ' + o.count + ' ind.' +
+          (o.locationName ? ' &middot; ' + escapeHtml(o.locationName) : '') +
+          (o.behavior ? ' &middot; ' + escapeHtml(o.behavior) : '') + '</span>' +
+          (o.notes ? '<span style="font-style:italic">' + escapeHtml(o.notes) + '</span>' : '') +
+          '</div></div>';
       });
-      galleryHtml += '</div>';
+      featuredHtml += '</div>';
     }
 
-    var tableRows = obs.slice().reverse().slice(0, 100).map(function (o) {
+    var locationEntries = Object.entries(locationCounts).sort(function (a, b) { return b[1] - a[1]; });
+    var locTableHtml = '';
+    if (locationEntries.length > 1) {
+      locTableHtml = '<h2>Observations by Location</h2><div style="overflow-x:auto"><table><thead><tr><th>Location</th><th>Observations</th><th>% of Total</th></tr></thead><tbody>';
+      locationEntries.forEach(function (e) {
+        locTableHtml += '<tr><td>' + escapeHtml(e[0]) + '</td><td>' + e[1] + '</td><td>' + (e[1] / obs.length * 100).toFixed(1) + '%</td></tr>';
+      });
+      locTableHtml += '</tbody></table></div>';
+    }
+
+    var speciesTableHtml = '<h2>Species Summary</h2><div style="overflow-x:auto"><table><thead><tr><th>Species</th><th>Individuals</th><th>Observations</th><th>% of Total</th></tr></thead><tbody>';
+    var speciesObsCounts = {};
+    obs.forEach(function (o) { if (o.species) speciesObsCounts[o.species] = (speciesObsCounts[o.species] || 0) + 1; });
+    speciesEntries.forEach(function (e) {
+      speciesTableHtml += '<tr><td>' + escapeHtml(e[0]) + '</td><td>' + e[1] + '</td><td>' + (speciesObsCounts[e[0]] || 0) + '</td><td>' + (e[1] / totalIndiv * 100).toFixed(1) + '%</td></tr>';
+    });
+    speciesTableHtml += '</tbody></table></div>';
+
+    var tableRows = obs.slice().reverse().slice(0, 200).map(function (o) {
       return '<tr><td>' + escapeHtml(o.date) + '</td><td>' + escapeHtml(o.time) +
         '</td><td>' + escapeHtml(o.species) + '</td><td>' + o.count +
-        '</td><td>' + escapeHtml(o.behavior) + '</td><td>' + escapeHtml(o.locationName) + '</td></tr>';
+        '</td><td>' + escapeHtml(o.behavior) + '</td><td>' + escapeHtml(o.locationName) +
+        '</td><td>' + escapeHtml(o.notes) + '</td></tr>';
     }).join('');
 
     var speciesLabels = JSON.stringify(speciesEntries.slice(0, 12).map(function (e) { return e[0]; }));
@@ -1462,54 +1680,103 @@
     var hourData = JSON.stringify(hourCounts);
     var tlLabels = JSON.stringify(timelineDates);
     var tlData = JSON.stringify(timelineCounts);
+    var behaviorLabels = JSON.stringify(Object.keys(behaviorCounts));
+    var behaviorData = JSON.stringify(Object.values(behaviorCounts));
+
+    var spActData = {};
+    obs.forEach(function (o) {
+      if (!o.species || !o.time) return;
+      var h = parseInt(o.time.split(':')[0]);
+      if (isNaN(h) || h < 0 || h >= 24) return;
+      if (!spActData[o.species]) spActData[o.species] = new Array(24).fill(0);
+      spActData[o.species][h] += o.count;
+    });
+    var spActNames = Object.keys(spActData).sort(function (a, b) {
+      var sa = spActData[a].reduce(function (s, v) { return s + v; }, 0);
+      var sb = spActData[b].reduce(function (s, v) { return s + v; }, 0);
+      return sb - sa;
+    }).slice(0, 8);
 
     var chartColors = ['#2E7D61','#3A8FB7','#D4883A','#C75B39','#6B5FA0','#2D8A70','#B8703F','#5A7FBA'];
 
     var html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>SnapWild Report — ' + escapeHtml(state.currentProject) + '</title>' +
-      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>' +
+      '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">' +
+      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js"><\/script>' +
       '<style>' +
       '*{margin:0;padding:0;box-sizing:border-box}' +
-      'body{font-family:Inter,-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;padding:24px;max-width:960px;margin:0 auto;line-height:1.5}' +
-      'h1{font-size:24px;margin-bottom:4px}h2{font-size:18px;margin:24px 0 12px;border-bottom:2px solid #1B7A5A;padding-bottom:6px}' +
-      '.meta{color:#666;font-size:14px;margin-bottom:24px}' +
-      '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:24px}' +
-      '.kpi{background:#f4f9f7;border-radius:10px;padding:16px;text-align:center}' +
-      '.kpi-val{font-size:28px;font-weight:700;color:#1B7A5A}.kpi-lbl{font-size:13px;color:#555;margin-top:4px}' +
-      '.chart-wrap{margin-bottom:24px;background:#fafafa;border-radius:10px;padding:16px}' +
-      '.chart-wrap canvas{max-height:300px}' +
-      'table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #e5e7eb}' +
-      'th{background:#f4f9f7;font-weight:600;position:sticky;top:0}tr:hover{background:#f9fafb}' +
-      '.footer{margin-top:32px;padding-top:16px;border-top:1px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
-      '@media print{body{padding:12px}h1{font-size:20px}.chart-wrap{break-inside:avoid}}' +
+      'body{font-family:"Inter",-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;padding:0;line-height:1.5}' +
+      '.header{background:linear-gradient(135deg,#1B7A5A 0%,#145D44 100%);color:#fff;padding:32px 40px;margin-bottom:32px}' +
+      '.header h1{font-size:28px;margin-bottom:4px;font-weight:700;letter-spacing:-0.5px}' +
+      '.header .meta{color:rgba(255,255,255,0.85);font-size:14px;margin:0}' +
+      '.header .period-badge{display:inline-block;background:rgba(255,255,255,0.2);padding:4px 14px;border-radius:20px;font-size:13px;font-weight:500;margin-top:8px}' +
+      '.content{max-width:960px;margin:0 auto;padding:0 24px 40px}' +
+      'h2{font-size:18px;margin:32px 0 14px;border-bottom:2px solid #1B7A5A;padding-bottom:6px;color:#1B7A5A}' +
+      '.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:28px}' +
+      '.kpi{background:#f0f9f5;border-radius:12px;padding:20px;text-align:center;border:1px solid #d4ede3}' +
+      '.kpi-val{font-size:32px;font-weight:700;color:#1B7A5A}.kpi-lbl{font-size:13px;color:#555;margin-top:4px;font-weight:500}' +
+      '.charts{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px}' +
+      '.chart-wrap{background:#fafafa;border-radius:12px;padding:20px;border:1px solid #e5e7eb}' +
+      '.chart-wrap h3{font-size:14px;color:#555;margin-bottom:12px;font-weight:600}' +
+      '.chart-wrap canvas{max-height:280px}' +
+      '.chart-full{grid-column:1/-1}' +
+      '.featured{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-bottom:28px}' +
+      '.feat-card{border-radius:12px;overflow:hidden;border:2px solid #FDE68A;background:#FFFBEB}' +
+      '.feat-card img{width:100%;height:180px;object-fit:cover;display:block}' +
+      '.feat-info{padding:12px 14px;font-size:13px;line-height:1.6}' +
+      '.feat-info strong{font-size:15px;display:block;color:#1a1a2e}' +
+      '.feat-info span{display:block;color:#666}' +
+      'table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:28px}' +
+      'th,td{padding:8px 12px;text-align:left;border-bottom:1px solid #e5e7eb}' +
+      'th{background:#f0f9f5;font-weight:600;color:#1B7A5A;position:sticky;top:0}' +
+      'tr:nth-child(even){background:#fafafa}tr:hover{background:#f0f9f5}' +
+      '.footer{margin-top:40px;padding:20px;border-top:2px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
+      '.footer img{height:20px;vertical-align:middle;margin-right:4px}' +
+      '@media print{.header{margin-bottom:16px;padding:20px}body{font-size:12px}.charts{grid-template-columns:1fr}.chart-wrap,.feat-card{break-inside:avoid}}' +
+      '@media (max-width:640px){.kpis{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.featured{grid-template-columns:1fr}}' +
       '</style></head><body>' +
-      '<h1>SnapWild Report</h1>' +
-      '<p class="meta">Project: <strong>' + escapeHtml(state.currentProject) + '</strong> &nbsp;|&nbsp; Generated: ' + new Date().toLocaleDateString() + ' &nbsp;|&nbsp; Date range: ' + escapeHtml(dateRange) + '</p>' +
+      '<div class="header">' +
+      '<h1>SnapWild — ' + escapeHtml(state.currentProject) + '</h1>' +
+      '<p class="meta">Wildlife Camera Trap Survey Report</p>' +
+      '<span class="period-badge">' + escapeHtml(periodLabel) + ' &nbsp;|&nbsp; ' + escapeHtml(dateRange) + '</span>' +
+      '<p class="meta" style="margin-top:8px">Generated: ' + new Date().toLocaleDateString('en-US', {year:'numeric',month:'long',day:'numeric'}) + '</p>' +
+      '</div>' +
+      '<div class="content">' +
       '<div class="kpis">' +
       '<div class="kpi"><div class="kpi-val">' + obs.length + '</div><div class="kpi-lbl">Observations</div></div>' +
       '<div class="kpi"><div class="kpi-val">' + uniqueSpecies + '</div><div class="kpi-lbl">Species</div></div>' +
       '<div class="kpi"><div class="kpi-val">' + totalIndiv + '</div><div class="kpi-lbl">Individuals</div></div>' +
       '<div class="kpi"><div class="kpi-val">' + surveyDays + '</div><div class="kpi-lbl">Survey Days</div></div>' +
       '</div>' +
-      '<h2>Species Distribution</h2><div class="chart-wrap"><canvas id="c-species"></canvas></div>' +
-      '<h2>Activity Pattern (Hour of Day)</h2><div class="chart-wrap"><canvas id="c-activity"></canvas></div>' +
-      '<h2>Observation Timeline</h2><div class="chart-wrap"><canvas id="c-timeline"></canvas></div>' +
-      galleryHtml +
-      '<h2>Recent Observations</h2><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Time</th><th>Species</th><th>Count</th><th>Behavior</th><th>Location</th></tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
-      '<div class="footer">Generated by SnapWild &middot; Camera Trap Data Management</div>' +
+      featuredHtml +
+      '<div class="charts">' +
+      '<div class="chart-wrap"><h3>Species Distribution</h3><canvas id="c-species"></canvas></div>' +
+      '<div class="chart-wrap"><h3>Behavior Breakdown</h3><canvas id="c-behavior"></canvas></div>' +
+      '<div class="chart-wrap"><h3>Activity Pattern (Hour of Day)</h3><canvas id="c-activity"></canvas></div>' +
+      '<div class="chart-wrap chart-full"><h3>Observation Timeline</h3><canvas id="c-timeline"></canvas></div>' +
+      (spActNames.length ? '<div class="chart-wrap chart-full"><h3>Species Activity Timeframe</h3><canvas id="c-sp-activity"></canvas></div>' : '') +
+      '</div>' +
+      speciesTableHtml +
+      locTableHtml +
+      '<h2>Observation Log</h2><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Time</th><th>Species</th><th>Count</th><th>Behavior</th><th>Location</th><th>Notes</th></tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
+      '<div class="footer">Generated by SnapWild &middot; Camera Trap Data Management &middot; The Liana Trust</div>' +
+      '</div>' +
       '<script>' +
       'Chart.defaults.animation.duration=800;Chart.defaults.animation.easing="easeOutQuart";' +
       'var cc=' + JSON.stringify(chartColors) + ';' +
       'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
+      'new Chart(document.getElementById("c-behavior"),{type:"doughnut",data:{labels:' + behaviorLabels + ',datasets:[{data:' + behaviorData + ',backgroundColor:cc,borderWidth:2,borderColor:"#fff"}]},options:{responsive:true,plugins:{legend:{position:"right",labels:{boxWidth:12,padding:8,font:{size:11}}}}}});' +
       'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
       'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + '}]},options:{responsive:true,interaction:{mode:"index",intersect:false},plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
+      (spActNames.length ? 'new Chart(document.getElementById("c-sp-activity"),{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(spActNames.map(function (sp, i) { return { label: sp, data: spActData[sp], borderColor: chartColors[i % chartColors.length], backgroundColor: 'transparent', borderWidth: 2, fill: false, tension: 0.3, pointRadius: 3 }; })) + '},options:{responsive:true,interaction:{mode:"index",intersect:false},plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false},title:{display:true,text:"Detections"}}}}});' : '') +
       '<\/script></body></html>';
 
     var blob = new Blob([html], { type: 'text/html' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + '.html';
+    var suffix = reportPeriod === 'all' ? '' : '_' + getReportPeriodLabel().replace(/\s+/g, '_');
+    a.download = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + suffix + '.html';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1975,6 +2242,10 @@
       advanceReview();
     });
 
+    document.getElementById('review-star-btn').addEventListener('click', function () {
+      this.classList.toggle('starred');
+    });
+
     document.getElementById('review-save-btn').addEventListener('click', handleReviewSave);
 
     document.getElementById('review-ocr-btn').addEventListener('click', function () {
@@ -2067,6 +2338,7 @@
     document.getElementById('review-count').value = '1';
     document.getElementById('review-behavior').value = '';
     document.getElementById('review-notes').value = '';
+    document.getElementById('review-star-btn').classList.remove('starred');
     var revCustom = document.getElementById('review-custom-fields-container');
     if (revCustom) revCustom.querySelectorAll('input').forEach(function (i) { i.value = ''; });
 
@@ -2282,6 +2554,8 @@
       });
     }
 
+    var isStarred = document.getElementById('review-star-btn').classList.contains('starred');
+
     var payload = {
       action: 'uploadVideo',
       project: state.currentProject,
@@ -2294,6 +2568,7 @@
       behavior: document.getElementById('review-behavior').value,
       locationName: locationVal,
       notes: document.getElementById('review-notes').value.trim(),
+      featured: isStarred,
       customFields: Object.keys(customFieldData).length ? customFieldData : undefined
     };
 

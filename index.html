@@ -444,6 +444,9 @@
                             </div>
 
                             <div class="review-actions">
+                                <button type="button" class="btn-star" id="review-star-btn" title="Feature in report">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                                </button>
                                 <button type="button" class="btn-primary" id="review-save-btn" style="flex:1">
                                     <span class="btn-text">
                                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -527,6 +530,18 @@
                         </button>
                     </div>
                 </div>
+                <div class="report-filters">
+                    <div class="report-period-tabs" id="report-period-tabs">
+                        <button type="button" class="period-tab active" data-period="all">All Time</button>
+                        <button type="button" class="period-tab" data-period="year">This Year</button>
+                        <button type="button" class="period-tab" data-period="month">This Month</button>
+                        <button type="button" class="period-tab" data-period="custom">Custom</button>
+                    </div>
+                    <div class="report-custom-range" id="report-custom-range" hidden>
+                        <input type="month" id="report-month-picker">
+                        <button type="button" class="btn-secondary btn-sm" id="report-apply-range">Apply</button>
+                    </div>
+                </div>
 
                 <!-- Loading with skeletons -->
                 <div id="reports-loading" class="reports-skeleton" hidden>
@@ -579,6 +594,19 @@
                     <div class="chart-card chart-card-full">
                         <h3 class="chart-title">Observations Over Time</h3>
                         <div class="chart-wrap chart-wrap-wide"><canvas id="chart-timeline"></canvas></div>
+                    </div>
+
+                    <div class="chart-card chart-card-full">
+                        <h3 class="chart-title">Species Activity Timeframe <span class="chart-subtitle">detection hours by species</span></h3>
+                        <div class="chart-wrap chart-wrap-wide"><canvas id="chart-species-activity"></canvas></div>
+                    </div>
+
+                    <div class="featured-section" id="featured-section" hidden>
+                        <h3 class="section-title">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                            Featured Media
+                        </h3>
+                        <div class="featured-grid" id="featured-grid"></div>
                     </div>
 
                     <div class="gallery-section" id="gallery-section" hidden>
