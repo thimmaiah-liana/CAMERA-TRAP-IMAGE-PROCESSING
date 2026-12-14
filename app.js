@@ -1276,7 +1276,7 @@
     var filtered = allWithMedia.filter(function (o) {
       if (selectedSpecies && o.species !== selectedSpecies) return false;
       if (selectedType) {
-        var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(o.mediaLink);
+        var isVideo = isVideoUrl(o.mediaLink);
         if (selectedType === 'image' && isVideo) return false;
         if (selectedType === 'video' && !isVideo) return false;
       }
@@ -1291,7 +1291,7 @@
 
     grid.innerHTML = filtered.map(function (obs) {
       var thumb = getThumbnailUrl(obs.mediaLink);
-      var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(obs.mediaLink);
+      var isVideo = isVideoUrl(obs.mediaLink);
       return '<a class="gallery-item" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">' +
         '<div class="gallery-species-badge">' + escapeHtml(obs.species) + '</div>' +
         (isVideo ? '<div class="gallery-video-badge">Video</div>' : '') +
@@ -1325,8 +1325,7 @@
     section.hidden = false;
     grid.innerHTML = featured.map(function (obs) {
       var thumb = getThumbnailUrl(obs.mediaLink);
-      var isVideo = obs.mediaLink.toLowerCase().indexOf('video') > -1 ||
-        /\.(mp4|avi|mov|mkv)$/i.test(obs.mediaLink);
+      var isVideo = isVideoUrl(obs.mediaLink);
       var mediaEl = thumb
         ? '<img src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">'
         : '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary)">' + (isVideo ? 'Video' : 'Media') + '</div>';
@@ -1947,7 +1946,7 @@
     document.getElementById('save-schedule-btn').onclick = saveScheduleConfig;
 
     // Wire checkbox toggles for schedule fields
-    ['monthly', 'yearly'].forEach(function (type) {
+    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
       var chk = document.getElementById('sched-' + type + '-check');
       var fields = document.getElementById('sched-' + type + '-fields');
       chk.onchange = function () {
@@ -1963,7 +1962,7 @@
       .then(function (result) {
         if (result.status !== 'success') return;
         var schedules = result.schedules || {};
-        ['monthly', 'yearly'].forEach(function (type) {
+        ['weekly', 'monthly', 'yearly'].forEach(function (type) {
           var sched = schedules[type];
           var chk = document.getElementById('sched-' + type + '-check');
           var fields = document.getElementById('sched-' + type + '-fields');
@@ -1973,8 +1972,13 @@
             var hh = String(sched.hour || 8).padStart(2, '0');
             var mm = String(sched.minute || 0).padStart(2, '0');
             document.getElementById('sched-' + type + '-time').value = hh + ':' + mm;
-            var dayEl = document.getElementById('sched-' + type + '-day');
-            if (dayEl) dayEl.value = sched.dayOfMonth || 1;
+            if (type === 'weekly') {
+              var wdEl = document.getElementById('sched-weekly-day');
+              if (wdEl) wdEl.value = sched.dayOfWeek !== undefined ? sched.dayOfWeek : 1;
+            } else {
+              var dayEl = document.getElementById('sched-' + type + '-day');
+              if (dayEl) dayEl.value = sched.dayOfMonth || 1;
+            }
             if (type === 'yearly') {
               var monEl = document.getElementById('sched-yearly-month');
               if (monEl) monEl.value = sched.month || 1;
@@ -1996,7 +2000,7 @@
 
     var tasks = [];
 
-    ['monthly', 'yearly'].forEach(function (type) {
+    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
       var chk = document.getElementById('sched-' + type + '-check');
       var timeVal = document.getElementById('sched-' + type + '-time').value || '08:00';
       var parts = timeVal.split(':');
@@ -2009,9 +2013,13 @@
           project: state.currentProject,
           type: type,
           hour: hour,
-          minute: minute,
-          dayOfMonth: parseInt((document.getElementById('sched-' + type + '-day') || {}).value) || 1
+          minute: minute
         };
+        if (type === 'weekly') {
+          payload.dayOfWeek = parseInt(document.getElementById('sched-weekly-day').value);
+        } else {
+          payload.dayOfMonth = parseInt((document.getElementById('sched-' + type + '-day') || {}).value) || 1;
+        }
         if (type === 'yearly') {
           payload.month = parseInt(document.getElementById('sched-yearly-month').value) || 1;
         }
@@ -2223,7 +2231,7 @@
     var html = mediaObs.map(function (o, i) {
       var url = o.mediaLink;
       var thumb = getThumbnailUrl(url);
-      var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(url) || /video/i.test(url);
+      var isVideo = isVideoUrl(url);
       var imgSrc = thumb || 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect width="120" height="90" fill="%23e5e5e5"/><text x="60" y="50" text-anchor="middle" fill="%23999" font-size="12">No preview</text></svg>');
 
       return '<div class="media-tile" data-gallery-index="' + i + '">' +
@@ -2255,7 +2263,7 @@
     function render(i) {
       var o = items[i];
       var url = o.mediaLink;
-      var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(url) || /video/i.test(url);
+      var isVideo = isVideoUrl(url);
       var mediaHtml;
 
       if (isVideo) {
@@ -2430,8 +2438,7 @@
     var allFiles = Array.from(fileList);
     console.log('Total files selected:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name + ' (' + f.type + ')'; }));
     reviewState.files = allFiles.filter(function (f) {
-      return /\.(mp4|avi|mov|mkv|wmv|m4v|3gp|jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(f.name)
-        || /^(image|video)\//i.test(f.type);
+      return VIDEO_EXT_RE.test(f.name) || IMAGE_EXT_RE.test(f.name) || /^(image|video)\//i.test(f.type);
     }).sort(function (a, b) {
       return a.name.localeCompare(b.name);
     });
@@ -2499,8 +2506,17 @@
     });
   }
 
+  var VIDEO_EXT_RE = /\.(mp4|avi|mov|mkv|webm|wmv|flv|m4v|3gp|ogv|mts|m2ts|ts|vob|mxf|rm|rmvb|asf|divx|xvid)$/i;
+  var IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng|sr2|orf|rw2|pef|x3f|3fr|iiq|fff|rwl|dcr|k25|kdc|mef|mos|mrw|nrw|ptx|raf|rwz|srf|srw)$/i;
+
+  function isVideoUrl(url) {
+    if (!url) return false;
+    var u = url.toLowerCase();
+    return VIDEO_EXT_RE.test(u) || u.indexOf('mimeType=video') > -1 || u.indexOf('video%2F') > -1;
+  }
+
   function isImageFile(file) {
-    return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng)$/i.test(file.name)
+    return IMAGE_EXT_RE.test(file.name)
       || (file.type && /^image\//i.test(file.type));
   }
 

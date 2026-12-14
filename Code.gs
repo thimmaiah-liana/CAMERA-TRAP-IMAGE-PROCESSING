@@ -518,8 +518,8 @@ function sendReportEmail(d) {
 
 function setupSchedule(d) {
   if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.type || (d.type !== 'monthly' && d.type !== 'yearly')) {
-    return {status: 'error', message: 'type must be monthly or yearly'};
+  if (!d.type || (d.type !== 'weekly' && d.type !== 'monthly' && d.type !== 'yearly')) {
+    return {status: 'error', message: 'type must be weekly, monthly or yearly'};
   }
   try {
     var props = PropertiesService.getScriptProperties();
@@ -534,6 +534,7 @@ function setupSchedule(d) {
       type: d.type,
       hour: parseInt(d.hour) || 8,
       minute: parseInt(d.minute) || 0,
+      dayOfWeek: parseInt(d.dayOfWeek !== undefined ? d.dayOfWeek : 1), // 0=Sun … 6=Sat
       dayOfMonth: parseInt(d.dayOfMonth) || 1,
       month: parseInt(d.month) || 1
     });
@@ -582,6 +583,7 @@ function runScheduledReport() {
   var now = new Date();
   var today = now.getDate();
   var currentMonth = now.getMonth() + 1;
+  var currentDayOfWeek = now.getDay(); // 0=Sun … 6=Sat
   var currentHour = now.getHours();
 
   var props = PropertiesService.getScriptProperties();
@@ -590,7 +592,9 @@ function runScheduledReport() {
   schedules.forEach(function(sched) {
     if (Math.abs(currentHour - sched.hour) > 1) return; // Only run near scheduled hour
     var shouldRun = false;
-    if (sched.type === 'monthly' && sched.dayOfMonth === today) {
+    if (sched.type === 'weekly' && currentDayOfWeek === sched.dayOfWeek) {
+      shouldRun = true;
+    } else if (sched.type === 'monthly' && sched.dayOfMonth === today) {
       shouldRun = true;
     } else if (sched.type === 'yearly' && sched.dayOfMonth === today && sched.month === currentMonth) {
       shouldRun = true;
@@ -608,16 +612,20 @@ function sendScheduledReport_(sched) {
   if (!emails.length) return;
 
   var now = new Date();
-  var periodLabel, startDate;
-  if (sched.type === 'monthly') {
-    var d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    startDate = new Date(d.getFullYear(), d.getMonth(), 1);
-    var endDate = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-    periodLabel = d.toLocaleString('default', {month: 'long', year: 'numeric'});
+  var periodLabel, startDate, endDate;
+  if (sched.type === 'weekly') {
+    endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    startDate = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - 6);
+    periodLabel = startDate.toLocaleDateString() + ' – ' + endDate.toLocaleDateString();
+  } else if (sched.type === 'monthly') {
+    var dm = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    startDate = new Date(dm.getFullYear(), dm.getMonth(), 1);
+    endDate = new Date(dm.getFullYear(), dm.getMonth() + 1, 0);
+    periodLabel = dm.toLocaleString('default', {month: 'long', year: 'numeric'});
   } else {
     var yr = now.getFullYear() - 1;
     startDate = new Date(yr, 0, 1);
-    var endDate = new Date(yr, 11, 31);
+    endDate = new Date(yr, 11, 31);
     periodLabel = String(yr);
   }
 
@@ -656,7 +664,7 @@ function sendScheduledReport_(sched) {
       '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right">' + e[1] + '</td></tr>';
   }).join('');
 
-  var reportType = sched.type === 'monthly' ? 'Monthly' : 'Annual';
+  var reportType = sched.type === 'weekly' ? 'Weekly' : (sched.type === 'monthly' ? 'Monthly' : 'Annual');
   var body = '<div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">' +
     '<div style="background:#1B7A5A;color:white;padding:20px 24px;border-radius:10px 10px 0 0">' +
     '<h1 style="margin:0;font-size:22px">SnapWild ' + reportType + ' Report</h1>' +

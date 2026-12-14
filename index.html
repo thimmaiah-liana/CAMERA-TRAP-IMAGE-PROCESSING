@@ -716,6 +716,26 @@
                     <div class="schedule-section-title">Scheduled Reports</div>
                     <div class="schedule-row">
                         <label class="schedule-check-label">
+                            <input type="checkbox" id="sched-weekly-check">
+                            <span>Weekly</span>
+                        </label>
+                        <div class="schedule-fields" id="sched-weekly-fields">
+                            <span class="schedule-label">every</span>
+                            <select id="sched-weekly-day" class="schedule-select">
+                                <option value="1">Monday</option>
+                                <option value="2">Tuesday</option>
+                                <option value="3">Wednesday</option>
+                                <option value="4">Thursday</option>
+                                <option value="5">Friday</option>
+                                <option value="6">Saturday</option>
+                                <option value="0">Sunday</option>
+                            </select>
+                            <span class="schedule-label">at</span>
+                            <input type="time" id="sched-weekly-time" class="schedule-select" value="08:00">
+                        </div>
+                    </div>
+                    <div class="schedule-row">
+                        <label class="schedule-check-label">
                             <input type="checkbox" id="sched-monthly-check">
                             <span>Monthly</span>
                         </label>
