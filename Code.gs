@@ -98,6 +98,8 @@ function syncProjectsList(projects) {
   }
 }
 
+var SYSTEM_SHEETS = ['AUTO EMAILS', 'Projects'];
+
 function getProjects() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheets = ss.getSheets();
@@ -105,6 +107,7 @@ function getProjects() {
   for (var i = 0; i < sheets.length; i++) {
     var name = sheets[i].getName();
     if (name.charAt(0) === '_') continue;
+    if (SYSTEM_SHEETS.indexOf(name) > -1) continue;
     var rows = Math.max(0, sheets[i].getLastRow() - 1);
     projects.push({name: name, entries: rows});
   }
