@@ -1195,17 +1195,24 @@
     var labels = [];
     for (var h = 0; h < 24; h++) labels.push(String(h).padStart(2, '0') + ':00');
 
+    var spColors = [
+      '#00E5A0', '#4FC3F7', '#FFB347', '#FF6B9D',
+      '#B39DDB', '#FF8A65', '#F9E04B', '#80DEEA'
+    ];
+
     var datasets = top.map(function (sp, i) {
+      var col = spColors[i % spColors.length];
       return {
         label: sp,
         data: speciesHours[sp],
-        borderColor: c.categorical[i % c.categorical.length],
-        backgroundColor: c.categorical[i % c.categorical.length] + '22',
-        borderWidth: 2,
+        borderColor: col,
+        backgroundColor: col + '28',
+        borderWidth: 2.5,
         fill: false,
         tension: 0.3,
         pointRadius: 3,
-        pointHoverRadius: 6
+        pointHoverRadius: 7,
+        pointHoverBorderWidth: 2
       };
     });
 
@@ -1865,7 +1872,7 @@
       return sb - sa;
     }).slice(0, 8);
 
-    var chartColors = ['#2E7D61','#3A8FB7','#D4883A','#C75B39','#6B5FA0','#2D8A70','#B8703F','#5A7FBA'];
+    var chartColors = ['#00E5A0','#4FC3F7','#FFB347','#FF6B9D','#B39DDB','#FF8A65','#F9E04B','#80DEEA'];
 
     var html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>SnapWild Report — ' + escapeHtml(state.currentProject) + '</title>' +
