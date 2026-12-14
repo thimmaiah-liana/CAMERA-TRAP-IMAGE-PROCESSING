@@ -984,7 +984,11 @@
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: c.text,
+            backgroundColor: '#111A16',
+            titleColor: '#ffffff',
+            bodyColor: '#A8C4B0',
+            borderColor: '#1E3528',
+            borderWidth: 1,
             titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
             bodyFont: { family: "'Inter', sans-serif", size: 12 },
             cornerRadius: 6,
@@ -1047,7 +1051,11 @@
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: c.text,
+            backgroundColor: '#111A16',
+            titleColor: '#ffffff',
+            bodyColor: '#A8C4B0',
+            borderColor: '#1E3528',
+            borderWidth: 1,
             titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
             bodyFont: { family: "'Inter', sans-serif", size: 12 },
             cornerRadius: 6,
@@ -1122,7 +1130,11 @@
         plugins: {
           legend: { display: false },
           tooltip: {
-            backgroundColor: c.text,
+            backgroundColor: '#111A16',
+            titleColor: '#ffffff',
+            bodyColor: '#A8C4B0',
+            borderColor: '#1E3528',
+            borderWidth: 1,
             titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
             bodyFont: { family: "'Inter', sans-serif", size: 12 },
             cornerRadius: 6,
@@ -1217,7 +1229,11 @@
             }
           },
           tooltip: {
-            backgroundColor: c.text,
+            backgroundColor: '#111A16',
+            titleColor: '#ffffff',
+            bodyColor: '#A8C4B0',
+            borderColor: '#1E3528',
+            borderWidth: 1,
             titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
             bodyFont: { family: "'Inter', sans-serif", size: 12 },
             cornerRadius: 6, padding: 10,
