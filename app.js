@@ -911,7 +911,6 @@
   function kpiCard(label, value, sub) {
     var icon = KPI_ICONS[label] || '';
     return '<div class="kpi-card">' +
-      (icon ? '<div class="kpi-bg-icon">' + icon + '</div>' : '') +
       '<div class="kpi-label">' + label + '</div>' +
       '<div class="kpi-value">' + value + '</div>' +
       (sub ? '<div class="kpi-sub">' + sub + '</div>' : '') +
