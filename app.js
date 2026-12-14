@@ -2981,6 +2981,62 @@
     }
   }
 
+  function buildSpeciesBarSvgEmail(entries) {
+    var top = entries.slice(0, 10);
+    if (!top.length) return '';
+    var maxVal = top[0][1];
+    var rowH = 30, padL = 155, barAreaW = 290, padR = 45, padTop = 8;
+    var svgH = padTop + top.length * rowH + 8;
+    var svgW = padL + barAreaW + padR;
+    var bars = top.map(function(e, i) {
+      var bw = maxVal > 0 ? Math.round((e[1] / maxVal) * barAreaW) : 0;
+      var y = padTop + i * rowH;
+      var label = e[0].length > 22 ? e[0].slice(0, 21) + '…' : e[0];
+      return '<text x="' + (padL - 8) + '" y="' + (y + 20) + '" text-anchor="end" font-size="12" fill="#444" font-family="Arial,sans-serif">' + label + '</text>' +
+        '<rect x="' + padL + '" y="' + (y + 7) + '" width="' + bw + '" height="16" rx="3" fill="#1B7A5A"/>' +
+        '<text x="' + (padL + bw + 5) + '" y="' + (y + 20) + '" font-size="11" fill="#555" font-family="Arial,sans-serif">' + e[1] + '</text>';
+    }).join('');
+    return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Species Breakdown</h2>' +
+      '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgW + '" height="' + svgH + '" style="max-width:100%">' + bars + '</svg></div>';
+  }
+
+  function buildDailyChartSvgEmail(obs) {
+    var dateCounts = {};
+    obs.forEach(function(o) { if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1; });
+    var dates = Object.keys(dateCounts).sort();
+    if (dates.length < 2) return '';
+    var maxV = 0;
+    dates.forEach(function(d) { if (dateCounts[d] > maxV) maxV = dateCounts[d]; });
+    var W = 520, H = 130, pL = 32, pR = 10, pT = 10, pB = 28;
+    var cW = W - pL - pR, cH = H - pT - pB;
+    var n = dates.length;
+    var slotW = cW / n;
+    var bw = Math.max(3, Math.floor(slotW * 0.7));
+    var bars = dates.map(function(d, i) {
+      var bh = maxV > 0 ? Math.round((dateCounts[d] / maxV) * cH) : 0;
+      var x = Math.round(pL + i * slotW + (slotW - bw) / 2);
+      var y = pT + cH - bh;
+      var lbl = n <= 14 ? d.slice(5) : (i % Math.ceil(n / 10) === 0 ? d.slice(5) : '');
+      return '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="2" fill="#1B7A5A"/>' +
+        (lbl ? '<text x="' + (x + bw / 2) + '" y="' + (pT + cH + 16) + '" text-anchor="middle" font-size="9" fill="#888" font-family="Arial,sans-serif">' + lbl + '</text>' : '');
+    }).join('');
+    var yLabels = '';
+    for (var t = 0; t <= 4; t++) {
+      var yv = Math.round(maxV * t / 4);
+      var ypos = pT + cH - Math.round((yv / maxV) * cH);
+      yLabels += '<line x1="' + pL + '" y1="' + ypos + '" x2="' + (pL + cW) + '" y2="' + ypos + '" stroke="#f0f0f0" stroke-width="1"/>' +
+        '<text x="' + (pL - 4) + '" y="' + (ypos + 4) + '" text-anchor="end" font-size="9" fill="#aaa" font-family="Arial,sans-serif">' + yv + '</text>';
+    }
+    return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Daily Observations</h2>' +
+      '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" style="max-width:100%">' +
+      yLabels +
+      '<line x1="' + pL + '" y1="' + pT + '" x2="' + pL + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
+      '<line x1="' + pL + '" y1="' + (pT + cH) + '" x2="' + (pL + cW) + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
+      bars + '</svg></div>';
+  }
+
   function sendReport() {
     if (!emailList.length) {
       toast('Add at least one recipient', 'error');
@@ -3022,7 +3078,9 @@
       '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + Object.keys(dateSet).length + '</div><div style="font-size:12px;color:#666">Survey Days</div></td>' +
       '</tr></table>' +
       '<p style="font-size:13px;color:#666;margin-bottom:16px">Date range: ' + escapeHtml(dateRange) + '</p>' +
-      '<h2 style="font-size:16px;margin-bottom:8px;color:#1a1a2e">Top Species</h2>' +
+      buildSpeciesBarSvgEmail(speciesEntries) +
+      buildDailyChartSvgEmail(obs) +
+      '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Top Species</h2>' +
       '<table style="width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">' +
       '<tr><th style="padding:8px 12px;text-align:left;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Species</th><th style="padding:8px 12px;text-align:right;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Count</th></tr>' +
       topSpeciesRows + '</table>' +
