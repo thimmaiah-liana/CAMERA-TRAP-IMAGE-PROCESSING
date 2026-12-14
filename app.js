@@ -2032,6 +2032,7 @@
     btn.disabled = true;
 
     var tasks = [];
+    var emailsCsv = emailList.join(', ');
 
     ['weekly', 'monthly', 'yearly'].forEach(function (type) {
       var chk = document.getElementById('sched-' + type + '-check');
@@ -2046,7 +2047,8 @@
           project: state.currentProject,
           type: type,
           hour: hour,
-          minute: minute
+          minute: minute,
+          emails: emailsCsv
         };
         if (type === 'weekly') {
           payload.dayOfWeek = parseInt(document.getElementById('sched-weekly-day').value);
@@ -2138,15 +2140,18 @@
 
   function saveEmailList() {
     if (!state.scriptUrl || !state.currentProject) return;
+    var csv = emailList.join(',');
+    // Save to _config for manual sends
     fetch(state.scriptUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'saveConfig',
-        project: state.currentProject,
-        key: 'emailList',
-        value: emailList.join(',')
-      })
+      body: JSON.stringify({ action: 'saveConfig', project: state.currentProject, key: 'emailList', value: csv })
+    }).catch(function () {});
+    // Sync to AUTO EMAILS sheet so scheduled sends stay up to date
+    fetch(state.scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'saveAutoEmails', project: state.currentProject, emails: csv })
     }).catch(function () {});
   }
 

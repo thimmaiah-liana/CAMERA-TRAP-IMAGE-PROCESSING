@@ -53,6 +53,8 @@ function doPost(e) {
         return respond(removeSchedule(d));
       case 'getSchedule':
         return respond(getSchedule(d));
+      case 'saveAutoEmails':
+        return respond(saveAutoEmails(d));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -516,35 +518,113 @@ function sendReportEmail(d) {
 
 // ===== Scheduled Reports =====
 
+// ===== AUTO EMAILS sheet helpers =====
+
+var AUTO_EMAIL_HEADERS = [
+  'Project', 'Schedule Type', 'Email Recipients',
+  'Weekday', 'Day of Month', 'Month', 'Send Time', 'Last Sent'
+];
+
+function getAutoEmailSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('AUTO EMAILS');
+  if (!sheet) {
+    sheet = ss.insertSheet('AUTO EMAILS');
+    sheet.appendRow(AUTO_EMAIL_HEADERS);
+    var hdr = sheet.getRange(1, 1, 1, AUTO_EMAIL_HEADERS.length);
+    hdr.setFontWeight('bold');
+    hdr.setBackground('#1B7A5A');
+    hdr.setFontColor('#FFFFFF');
+    sheet.setFrozenRows(1);
+    sheet.setColumnWidth(3, 280);  // Email Recipients
+    sheet.setColumnWidth(1, 160);  // Project
+  }
+  return sheet;
+}
+
+var WEEKDAY_NAMES = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+var MONTH_NAMES = ['January','February','March','April','May','June',
+                   'July','August','September','October','November','December'];
+
+function autoEmailRowForProject_(sheet, project, type) {
+  var last = sheet.getLastRow();
+  if (last <= 1) return -1;
+  var data = sheet.getRange(2, 1, last - 1, 2).getValues();
+  for (var i = 0; i < data.length; i++) {
+    if (data[i][0] === project && data[i][1] === type) return i + 2;
+  }
+  return -1;
+}
+
+function readAutoEmailRow_(row) {
+  var sheet = getAutoEmailSheet();
+  var vals = sheet.getRange(row, 1, 1, AUTO_EMAIL_HEADERS.length).getValues()[0];
+  return {
+    project:    vals[0],
+    type:       vals[1].toLowerCase(),
+    emails:     vals[2],
+    weekday:    vals[3],
+    dayOfMonth: parseInt(vals[4]) || 1,
+    month:      vals[5],
+    sendTime:   vals[6],
+    lastSent:   vals[7]
+  };
+}
+
+function allAutoEmailRows_() {
+  var sheet = getAutoEmailSheet();
+  var last = sheet.getLastRow();
+  if (last <= 1) return [];
+  var data = sheet.getRange(2, 1, last - 1, AUTO_EMAIL_HEADERS.length).getValues();
+  return data.map(function(r) {
+    return {
+      project:    r[0],
+      type:       String(r[1]).toLowerCase(),
+      emails:     r[2],
+      weekday:    r[3],
+      dayOfMonth: parseInt(r[4]) || 1,
+      month:      r[5],
+      sendTime:   r[6]
+    };
+  }).filter(function(r) { return r.project && r.type; });
+}
+
 function setupSchedule(d) {
   if (!d.project) return {status: 'error', message: 'Project is required'};
   if (!d.type || (d.type !== 'weekly' && d.type !== 'monthly' && d.type !== 'yearly')) {
     return {status: 'error', message: 'type must be weekly, monthly or yearly'};
   }
   try {
-    var props = PropertiesService.getScriptProperties();
-    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+    var sheet = getAutoEmailSheet();
+    var typeLabel = d.type.charAt(0).toUpperCase() + d.type.slice(1);
+    var hour = parseInt(d.hour) || 8;
+    var minute = parseInt(d.minute) || 0;
+    var sendTime = String(hour).padStart(2,'0') + ':' + String(minute).padStart(2,'0');
 
-    // Remove existing schedule for this project+type
-    schedules = schedules.filter(function(s) { return !(s.project === d.project && s.type === d.type); });
+    var weekday = '';
+    if (d.type === 'weekly') {
+      weekday = WEEKDAY_NAMES[parseInt(d.dayOfWeek) || 1];
+    }
+    var dayOfMonth = (d.type !== 'weekly') ? (parseInt(d.dayOfMonth) || 1) : '';
+    var monthName = (d.type === 'yearly') ? (MONTH_NAMES[(parseInt(d.month) || 1) - 1]) : '';
 
-    // Add new schedule
-    schedules.push({
-      project: d.project,
-      type: d.type,
-      hour: parseInt(d.hour) || 8,
-      minute: parseInt(d.minute) || 0,
-      dayOfWeek: parseInt(d.dayOfWeek !== undefined ? d.dayOfWeek : 1), // 0=Sun … 6=Sat
-      dayOfMonth: parseInt(d.dayOfMonth) || 1,
-      month: parseInt(d.month) || 1
-    });
+    // Read existing emails for this row (preserve them if not updating)
+    var emails = d.emails || '';
+    var existingRow = autoEmailRowForProject_(sheet, d.project, typeLabel);
+    if (!emails && existingRow > 0) {
+      emails = sheet.getRange(existingRow, 3).getValue();
+    }
 
-    props.setProperty('schedules', JSON.stringify(schedules));
+    var newRow = [d.project, typeLabel, emails, weekday, dayOfMonth, monthName, sendTime, ''];
 
-    // Ensure the daily trigger exists
+    if (existingRow > 0) {
+      sheet.getRange(existingRow, 1, 1, AUTO_EMAIL_HEADERS.length).setValues([newRow]);
+    } else {
+      sheet.appendRow(newRow);
+    }
+
     ensureDailyTrigger_();
-
-    return {status: 'success', message: 'Schedule saved'};
+    return {status: 'success', message: 'Schedule saved to AUTO EMAILS sheet'};
   } catch (err) {
     return {status: 'error', message: err.toString()};
   }
@@ -553,10 +633,10 @@ function setupSchedule(d) {
 function removeSchedule(d) {
   if (!d.project || !d.type) return {status: 'error', message: 'project and type required'};
   try {
-    var props = PropertiesService.getScriptProperties();
-    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
-    schedules = schedules.filter(function(s) { return !(s.project === d.project && s.type === d.type); });
-    props.setProperty('schedules', JSON.stringify(schedules));
+    var sheet = getAutoEmailSheet();
+    var typeLabel = d.type.charAt(0).toUpperCase() + d.type.slice(1);
+    var rowIdx = autoEmailRowForProject_(sheet, d.project, typeLabel);
+    if (rowIdx > 0) sheet.deleteRow(rowIdx);
     return {status: 'success', message: 'Schedule removed'};
   } catch (err) {
     return {status: 'error', message: err.toString()};
@@ -566,37 +646,78 @@ function removeSchedule(d) {
 function getSchedule(d) {
   if (!d.project) return {status: 'error', message: 'Project is required'};
   try {
-    var props = PropertiesService.getScriptProperties();
-    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+    var sheet = getAutoEmailSheet();
+    var last = sheet.getLastRow();
     var result = {};
-    schedules.filter(function(s) { return s.project === d.project; }).forEach(function(s) {
-      result[s.type] = s;
-    });
+    if (last > 1) {
+      var data = sheet.getRange(2, 1, last - 1, AUTO_EMAIL_HEADERS.length).getValues();
+      data.forEach(function(r) {
+        if (r[0] !== d.project) return;
+        var type = String(r[1]).toLowerCase();
+        var timeParts = String(r[6] || '08:00').split(':');
+        var dow = WEEKDAY_NAMES.indexOf(r[3]);
+        result[type] = {
+          project:    r[0],
+          type:       type,
+          emails:     r[2],
+          dayOfWeek:  dow >= 0 ? dow : 1,
+          dayOfMonth: parseInt(r[4]) || 1,
+          month:      MONTH_NAMES.indexOf(r[5]) + 1 || 1,
+          hour:       parseInt(timeParts[0]) || 8,
+          minute:     parseInt(timeParts[1]) || 0
+        };
+      });
+    }
     return {status: 'success', schedules: result};
   } catch (err) {
     return {status: 'error', message: err.toString()};
   }
 }
 
-// Called by time-based trigger every day
+function saveAutoEmails(d) {
+  if (!d.project || !d.emails) return {status: 'error', message: 'project and emails required'};
+  try {
+    var sheet = getAutoEmailSheet();
+    var last = sheet.getLastRow();
+    var updated = false;
+    if (last > 1) {
+      var data = sheet.getRange(2, 1, last - 1, 1).getValues();
+      for (var i = 0; i < data.length; i++) {
+        if (data[i][0] === d.project) {
+          sheet.getRange(i + 2, 3).setValue(d.emails);
+          updated = true;
+        }
+      }
+    }
+    return {status: 'success', updated: updated};
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
+// Called by time-based trigger every hour
 function runScheduledReport() {
   var now = new Date();
   var today = now.getDate();
   var currentMonth = now.getMonth() + 1;
-  var currentDayOfWeek = now.getDay(); // 0=Sun … 6=Sat
+  var currentDayOfWeek = now.getDay();
   var currentHour = now.getHours();
 
-  var props = PropertiesService.getScriptProperties();
-  var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+  var rows = allAutoEmailRows_();
+  rows.forEach(function(sched) {
+    var timeParts = String(sched.sendTime || '08:00').split(':');
+    var schedHour = parseInt(timeParts[0]) || 8;
+    if (Math.abs(currentHour - schedHour) > 1) return;
 
-  schedules.forEach(function(sched) {
-    if (Math.abs(currentHour - sched.hour) > 1) return; // Only run near scheduled hour
     var shouldRun = false;
-    if (sched.type === 'weekly' && currentDayOfWeek === sched.dayOfWeek) {
+    var dow = WEEKDAY_NAMES.indexOf(sched.weekday);
+    var mon = MONTH_NAMES.indexOf(sched.month) + 1;
+
+    if (sched.type === 'weekly' && dow === currentDayOfWeek) {
       shouldRun = true;
     } else if (sched.type === 'monthly' && sched.dayOfMonth === today) {
       shouldRun = true;
-    } else if (sched.type === 'yearly' && sched.dayOfMonth === today && sched.month === currentMonth) {
+    } else if (sched.type === 'yearly' && sched.dayOfMonth === today && mon === currentMonth) {
       shouldRun = true;
     }
     if (shouldRun) {
@@ -606,9 +727,7 @@ function runScheduledReport() {
 }
 
 function sendScheduledReport_(sched) {
-  var emailsCfg = getConfig(sched.project, 'emailList');
-  if (!emailsCfg || emailsCfg.status !== 'success' || !emailsCfg.value) return;
-  var emails = emailsCfg.value.split(',').map(function(e) { return e.trim(); }).filter(Boolean);
+  var emails = String(sched.emails || '').split(',').map(function(e) { return e.trim(); }).filter(Boolean);
   if (!emails.length) return;
 
   var now = new Date();
@@ -616,12 +735,12 @@ function sendScheduledReport_(sched) {
   if (sched.type === 'weekly') {
     endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
     startDate = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - 6);
-    periodLabel = startDate.toLocaleDateString() + ' – ' + endDate.toLocaleDateString();
+    periodLabel = startDate.toLocaleDateString('en-GB') + ' – ' + endDate.toLocaleDateString('en-GB');
   } else if (sched.type === 'monthly') {
     var dm = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     startDate = new Date(dm.getFullYear(), dm.getMonth(), 1);
     endDate = new Date(dm.getFullYear(), dm.getMonth() + 1, 0);
-    periodLabel = dm.toLocaleString('default', {month: 'long', year: 'numeric'});
+    periodLabel = MONTH_NAMES[dm.getMonth()] + ' ' + dm.getFullYear();
   } else {
     var yr = now.getFullYear() - 1;
     startDate = new Date(yr, 0, 1);
