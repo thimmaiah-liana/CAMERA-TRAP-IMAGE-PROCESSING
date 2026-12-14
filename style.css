@@ -2231,8 +2231,9 @@ input[type="time"].schedule-select {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     text-align: center;
+    overflow: visible;
 }
 
 .splash-logo-wrap {
@@ -2253,26 +2254,28 @@ input[type="time"].schedule-select {
 }
 
 .splash-logo-row {
-    display: flex;
-    flex-direction: row;
-    align-items: flex-end;
-    gap: 10px;
-    margin-bottom: 8px;
+    position: relative;
+    width: 100px;
+    height: 100px;
+    margin-bottom: 40px;
 }
 
 .splash-trust-badge {
-    width: 72px;
-    height: 72px;
+    position: absolute;
+    bottom: -28px;
+    left: -28px;
+    width: 68px;
+    height: 68px;
     border-radius: 50%;
-    border: 2.5px solid rgba(255,255,255,0.4);
+    border: 2.5px solid rgba(255,255,255,0.5);
     overflow: hidden;
     background: #1B7A5A;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 8px;
+    padding: 7px;
     box-sizing: border-box;
-    flex-shrink: 0;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.5);
 }
 
 .splash-trust-badge img {
