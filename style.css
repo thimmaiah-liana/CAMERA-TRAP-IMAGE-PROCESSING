@@ -2353,17 +2353,23 @@ input[type="time"].schedule-select {
     position: absolute;
     bottom: -8px;
     right: -8px;
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
-    border: 2px solid var(--primary, #215732);
+    border: 2px solid rgba(255,255,255,0.4);
     overflow: hidden;
-    background: white;
+    background: #1B7A5A;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    box-sizing: border-box;
 }
 
-.splash-trust-badge svg {
+.splash-trust-badge img {
     width: 100%;
     height: 100%;
+    object-fit: contain;
 }
 
 .splash-title {
@@ -2416,17 +2422,24 @@ input[type="time"].schedule-select {
 
 /* ===== Trust Badge in Header ===== */
 .trust-badge {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     overflow: hidden;
     flex-shrink: 0;
-    margin-left: 2px;
-    border: 1.5px solid rgba(255,255,255,0.3);
+    margin-left: 4px;
+    border: 1.5px solid rgba(255,255,255,0.35);
+    background: rgba(255,255,255,0.15);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px;
+    box-sizing: border-box;
 }
 
-.trust-badge svg {
+.trust-badge img {
     width: 100%;
     height: 100%;
+    object-fit: contain;
     display: block;
 }
