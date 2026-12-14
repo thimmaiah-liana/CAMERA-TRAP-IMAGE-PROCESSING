@@ -1217,7 +1217,7 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
+        interaction: { mode: 'nearest', intersect: true },
         plugins: {
           legend: {
             display: true,
@@ -1234,11 +1234,13 @@
             bodyColor: '#A8C4B0',
             borderColor: '#1E3528',
             borderWidth: 1,
+            displayColors: false,
             titleFont: { family: "'Inter', sans-serif", size: 13, weight: '600' },
             bodyFont: { family: "'Inter', sans-serif", size: 12 },
             cornerRadius: 6, padding: 10,
             callbacks: {
-              label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y + ' detections'; }
+              title: function (items) { return items[0].dataset.label; },
+              label: function (ctx) { return ctx.parsed.y + ' detections at ' + ctx.label; }
             }
           }
         },
