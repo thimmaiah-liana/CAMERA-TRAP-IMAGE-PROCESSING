@@ -44,6 +44,7 @@
     setupProjectHome();
     setupVideoReview();
     setupGallery();
+    setupGalleryFilters();
     setupReportActions();
     setupRippleEffect();
     initColorTheme();
@@ -186,6 +187,51 @@
     });
   }
 
+  // ===== Location Registry =====
+  var LOCATIONS_KEY = 'snapwild_locations';
+
+  function loadLocations() {
+    try { return JSON.parse(localStorage.getItem(LOCATIONS_KEY) || '{}'); } catch (e) { return {}; }
+  }
+
+  function saveLocations(locs) {
+    try { localStorage.setItem(LOCATIONS_KEY, JSON.stringify(locs)); } catch (e) {}
+  }
+
+  function saveLocationEntry(name, lat, lng) {
+    if (!name || !lat || !lng) return;
+    var locs = loadLocations();
+    locs[name] = { lat: parseFloat(lat), lng: parseFloat(lng) };
+    saveLocations(locs);
+    updateLocationDatalist();
+  }
+
+  function updateLocationDatalist() {
+    var locs = loadLocations();
+    var names = Object.keys(locs);
+    ['location-list', 'location-list-gps', 'review-location-list'].forEach(function (id) {
+      var dl = document.getElementById(id);
+      if (dl) dl.innerHTML = names.map(function (n) { return '<option value="' + escapeHtml(n) + '">'; }).join('');
+    });
+  }
+
+  function showLocationGpsHint(hintEl, lat, lng) {
+    if (!hintEl) return;
+    if (lat && lng) {
+      hintEl.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>' +
+        'GPS: ' + parseFloat(lat).toFixed(5) + ', ' + parseFloat(lng).toFixed(5);
+      hintEl.hidden = false;
+    } else {
+      hintEl.hidden = true;
+    }
+  }
+
+  function lookupLocationGps(name) {
+    if (!name) return null;
+    var locs = loadLocations();
+    return locs[name] || null;
+  }
+
   // ===== Location Toggle =====
   function setupLocation() {
     var gpsBtn = document.getElementById('loc-toggle-gps');
@@ -218,6 +264,45 @@
         toast('Could not get location', 'error');
       }, { enableHighAccuracy: true, timeout: 10000 });
     });
+
+    // Save location button in GPS mode
+    document.getElementById('save-location-btn').addEventListener('click', function () {
+      var name = document.getElementById('obs-gps-name').value.trim();
+      var lat = document.getElementById('obs-lat').value;
+      var lng = document.getElementById('obs-lng').value;
+      if (!name) { toast('Enter a name for this location', 'error'); return; }
+      if (!lat || !lng) { toast('Enter GPS coordinates first', 'error'); return; }
+      saveLocationEntry(name, lat, lng);
+      toast('Location "' + name + '" saved', 'success');
+    });
+
+    // Auto-fill GPS when location name is typed/selected
+    var nameInput = document.getElementById('obs-location-name');
+    var hintEl = document.getElementById('obs-location-gps-hint');
+    nameInput.addEventListener('input', function () {
+      var gps = lookupLocationGps(this.value.trim());
+      showLocationGpsHint(hintEl, gps ? gps.lat : null, gps ? gps.lng : null);
+    });
+    nameInput.addEventListener('change', function () {
+      var gps = lookupLocationGps(this.value.trim());
+      showLocationGpsHint(hintEl, gps ? gps.lat : null, gps ? gps.lng : null);
+    });
+
+    // Review form location auto-fill
+    var reviewLocInput = document.getElementById('review-location');
+    var reviewHintEl = document.getElementById('review-location-gps-hint');
+    if (reviewLocInput) {
+      reviewLocInput.addEventListener('input', function () {
+        var gps = lookupLocationGps(this.value.trim());
+        showLocationGpsHint(reviewHintEl, gps ? gps.lat : null, gps ? gps.lng : null);
+      });
+      reviewLocInput.addEventListener('change', function () {
+        var gps = lookupLocationGps(this.value.trim());
+        showLocationGpsHint(reviewHintEl, gps ? gps.lat : null, gps ? gps.lng : null);
+      });
+    }
+
+    updateLocationDatalist();
   }
 
   // ===== Custom Fields =====
@@ -428,6 +513,8 @@
     var behaviorVal = document.getElementById('obs-behavior').value;
     var feedingOnVal = document.getElementById('obs-feeding-on').value.trim();
     var gpsActive = document.getElementById('loc-toggle-gps').classList.contains('active');
+    var locationName = gpsActive ? '' : document.getElementById('obs-location-name').value.trim();
+    var savedGps = !gpsActive ? lookupLocationGps(locationName) : null;
     var data = {
       action: 'add',
       project: state.currentProject,
@@ -437,9 +524,9 @@
       count: document.getElementById('obs-count').value,
       behavior: behaviorVal,
       feedingOn: behaviorVal === 'Feeding' ? feedingOnVal : '',
-      latitude: gpsActive ? document.getElementById('obs-lat').value : '',
-      longitude: gpsActive ? document.getElementById('obs-lng').value : '',
-      locationName: gpsActive ? '' : document.getElementById('obs-location-name').value.trim(),
+      latitude: gpsActive ? document.getElementById('obs-lat').value : (savedGps ? savedGps.lat.toString() : ''),
+      longitude: gpsActive ? document.getElementById('obs-lng').value : (savedGps ? savedGps.lng.toString() : ''),
+      locationName: locationName,
       mediaLink: document.getElementById('obs-media').value.trim(),
       notes: document.getElementById('obs-notes').value.trim()
     };
@@ -721,16 +808,29 @@
     if (chartJsLoaded) { callback(); return; }
     if (chartJsLoading) { setTimeout(function () { loadChartJs(callback); }, 100); return; }
     chartJsLoading = true;
-    var script = document.createElement('script');
-    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js';
-    script.onload = function () {
-      chartJsLoaded = true; chartJsLoading = false;
-      Chart.defaults.animation.duration = 800;
-      Chart.defaults.animation.easing = 'easeOutQuart';
-      callback();
-    };
-    script.onerror = function () { chartJsLoading = false; toast('Failed to load charts library', 'error'); };
-    document.head.appendChild(script);
+
+    function tryLoad(urls, idx) {
+      if (idx >= urls.length) {
+        chartJsLoading = false;
+        toast('Failed to load charts library', 'error');
+        return;
+      }
+      var script = document.createElement('script');
+      script.src = urls[idx];
+      script.onload = function () {
+        chartJsLoaded = true; chartJsLoading = false;
+        Chart.defaults.animation.duration = 800;
+        Chart.defaults.animation.easing = 'easeOutQuart';
+        callback();
+      };
+      script.onerror = function () { tryLoad(urls, idx + 1); };
+      document.head.appendChild(script);
+    }
+
+    tryLoad([
+      'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js',
+      'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js'
+    ], 0);
   }
 
   // ===== Reports =====
@@ -1145,25 +1245,67 @@
   function renderGallery() {
     var section = document.getElementById('gallery-section');
     var grid = document.getElementById('gallery-grid');
+    var speciesFilter = document.getElementById('gallery-species-filter');
+    var typeFilter = document.getElementById('gallery-type-filter');
 
-    var withMedia = getFilteredObservations().filter(function (o) {
+    var allWithMedia = getFilteredObservations().filter(function (o) {
       return o.mediaLink && getThumbnailUrl(o.mediaLink);
-    }).slice().reverse().slice(0, 8);
+    }).slice().reverse();
 
-    if (!withMedia.length) {
+    if (!allWithMedia.length) {
       section.hidden = true;
       return;
     }
 
+    // Populate species filter
+    var speciesSet = {};
+    allWithMedia.forEach(function (o) { if (o.species) speciesSet[o.species] = true; });
+    var speciesNames = Object.keys(speciesSet).sort();
+    var currentSpecies = speciesFilter ? speciesFilter.value : '';
+    if (speciesFilter) {
+      speciesFilter.innerHTML = '<option value="">All Species</option>' +
+        speciesNames.map(function (s) {
+          return '<option value="' + escapeHtml(s) + '"' + (s === currentSpecies ? ' selected' : '') + '>' + escapeHtml(s) + '</option>';
+        }).join('');
+    }
+
+    // Apply filters
+    var selectedSpecies = speciesFilter ? speciesFilter.value : '';
+    var selectedType = typeFilter ? typeFilter.value : '';
+
+    var filtered = allWithMedia.filter(function (o) {
+      if (selectedSpecies && o.species !== selectedSpecies) return false;
+      if (selectedType) {
+        var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(o.mediaLink);
+        if (selectedType === 'image' && isVideo) return false;
+        if (selectedType === 'video' && !isVideo) return false;
+      }
+      return true;
+    });
+
     section.hidden = false;
-    grid.innerHTML = withMedia.map(function (obs) {
+    if (!filtered.length) {
+      grid.innerHTML = '<p style="color:var(--text-secondary);padding:16px">No media matches the current filters.</p>';
+      return;
+    }
+
+    grid.innerHTML = filtered.map(function (obs) {
       var thumb = getThumbnailUrl(obs.mediaLink);
+      var isVideo = /\.(mp4|avi|mov|mkv|webm)/i.test(obs.mediaLink);
       return '<a class="gallery-item" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">' +
         '<div class="gallery-species-badge">' + escapeHtml(obs.species) + '</div>' +
+        (isVideo ? '<div class="gallery-video-badge">Video</div>' : '') +
         '<img class="gallery-img" src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">' +
         '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
       '</a>';
     }).join('');
+  }
+
+  function setupGalleryFilters() {
+    var sf = document.getElementById('gallery-species-filter');
+    var tf = document.getElementById('gallery-type-filter');
+    if (sf) sf.addEventListener('change', renderGallery);
+    if (tf) tf.addEventListener('change', renderGallery);
   }
 
   function renderFeaturedMedia() {
@@ -2486,18 +2628,25 @@
     }
   }
 
+  var LARGE_FILE_THRESHOLD = 45 * 1024 * 1024; // 45MB: use direct Drive upload above this
+  var CHUNK_SIZE = 5 * 1024 * 1024; // 5MB chunks (must be multiple of 256KB)
+
   function backgroundUpload(file, payload, renamedFileName) {
     uploadQueue.pending++;
     updateUploadStatus();
 
+    if (file.size > LARGE_FILE_THRESHOLD) {
+      backgroundUploadLarge(file, payload, renamedFileName);
+    } else {
+      backgroundUploadSmall(file, payload, renamedFileName);
+    }
+  }
+
+  function backgroundUploadSmall(file, payload, renamedFileName) {
     var reader = new FileReader();
     reader.onload = function () {
       payload.fileData = reader.result.split(',')[1];
-
-      fetch(state.scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      })
+      fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(payload) })
         .then(function (res) { return res.json(); })
         .then(function (result) {
           if (result.status === 'error') throw new Error(result.message);
@@ -2509,20 +2658,104 @@
           toast('Upload failed: ' + renamedFileName + ' — ' + err.message, 'error');
           uploadQueue.failed++;
         })
-        .finally(function () {
-          uploadQueue.pending--;
-          updateUploadStatus();
-        });
+        .finally(function () { uploadQueue.pending--; updateUploadStatus(); });
     };
-
     reader.onerror = function () {
       toast('Could not read ' + file.name, 'error');
       uploadQueue.pending--;
       uploadQueue.failed++;
       updateUploadStatus();
     };
-
     reader.readAsDataURL(file);
+  }
+
+  function backgroundUploadLarge(file, payload, renamedFileName) {
+    var initPayload = {
+      action: 'initUpload',
+      project: payload.project,
+      date: payload.date,
+      species: payload.species,
+      mimeType: payload.mimeType
+    };
+
+    fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(initPayload) })
+      .then(function (res) { return res.json(); })
+      .then(function (init) {
+        if (init.status === 'error') throw new Error(init.message);
+        return startResumableUpload(file, renamedFileName, payload.mimeType, init.folderId, init.token);
+      })
+      .then(function (fileId) {
+        var finalPayload = {
+          action: 'finalizeUpload',
+          fileId: fileId,
+          project: payload.project,
+          date: payload.date,
+          time: payload.time,
+          species: payload.species,
+          count: payload.count,
+          behavior: payload.behavior,
+          locationName: payload.locationName,
+          latitude: payload.latitude || '',
+          longitude: payload.longitude || '',
+          notes: payload.notes,
+          featured: payload.featured,
+          customFields: payload.customFields
+        };
+        return fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(finalPayload) });
+      })
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status === 'error') throw new Error(result.message);
+        toast('Uploaded ' + renamedFileName, 'success');
+        uploadQueue.done++;
+        state.dataFetched = false;
+      })
+      .catch(function (err) {
+        toast('Upload failed: ' + renamedFileName + ' — ' + err.message, 'error');
+        uploadQueue.failed++;
+      })
+      .finally(function () { uploadQueue.pending--; updateUploadStatus(); });
+  }
+
+  function startResumableUpload(file, fileName, mimeType, folderId, token) {
+    var metadata = { name: fileName, parents: [folderId] };
+    return fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': file.size
+      },
+      body: JSON.stringify(metadata)
+    }).then(function (res) {
+      if (!res.ok) throw new Error('Could not start upload session');
+      var uploadUrl = res.headers.get('Location');
+      if (!uploadUrl) throw new Error('No upload URL returned');
+      return uploadChunks(file, uploadUrl, mimeType, 0);
+    });
+  }
+
+  function uploadChunks(file, uploadUrl, mimeType, start) {
+    var end = Math.min(start + CHUNK_SIZE, file.size) - 1;
+    var chunk = file.slice(start, end + 1);
+
+    return fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Range': 'bytes ' + start + '-' + end + '/' + file.size,
+        'Content-Type': mimeType
+      },
+      body: chunk
+    }).then(function (res) {
+      if (res.status === 308) {
+        return uploadChunks(file, uploadUrl, mimeType, end + 1);
+      } else if (res.ok) {
+        return res.json().then(function (data) { return data.id; });
+      } else {
+        return res.text().then(function (t) { throw new Error('Chunk upload failed: ' + t); });
+      }
+    });
   }
 
   function handleReviewSave() {
@@ -2537,11 +2770,6 @@
     if (!state.currentProject) { toast('No project selected', 'error'); return; }
 
     var file = reviewState.files[reviewState.currentIndex];
-    var MAX_FILE_SIZE = 50 * 1024 * 1024;
-    if (file.size > MAX_FILE_SIZE) {
-      toast('File too large (max 50 MB). Skipping ' + file.name, 'error');
-      return;
-    }
 
     reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
     var renamedFileName = buildRenamedFileName(dateVal, locationVal, reviewState.serialNumber, file.name);
@@ -2555,6 +2783,7 @@
     }
 
     var isStarred = document.getElementById('review-star-btn').classList.contains('starred');
+    var reviewGps = lookupLocationGps(locationVal);
 
     var payload = {
       action: 'uploadVideo',
@@ -2567,6 +2796,8 @@
       count: parseInt(document.getElementById('review-count').value) || 1,
       behavior: document.getElementById('review-behavior').value,
       locationName: locationVal,
+      latitude: reviewGps ? reviewGps.lat.toString() : '',
+      longitude: reviewGps ? reviewGps.lng.toString() : '',
       notes: document.getElementById('review-notes').value.trim(),
       featured: isStarred,
       customFields: Object.keys(customFieldData).length ? customFieldData : undefined

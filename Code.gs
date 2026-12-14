@@ -37,6 +37,10 @@ function doPost(e) {
         return respond(saveConfig(d.project, d.key, d.value));
       case 'uploadVideo':
         return respond(uploadVideo(d));
+      case 'initUpload':
+        return respond(initUpload(d));
+      case 'finalizeUpload':
+        return respond(finalizeUpload(d));
       case 'deleteEntry':
         return respond(deleteEntry(d));
       case 'editEntry':
@@ -381,11 +385,62 @@ function getProjectRootFolder(projectName) {
   return getOrCreateFolder(rootFolder, projectName);
 }
 
+// Prepare a large-file upload: create folders, return OAuth token + folder ID
+function initUpload(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  if (!d.species) return {status: 'error', message: 'Species is required'};
+  if (!d.date) return {status: 'error', message: 'Date is required'};
+  try {
+    var projectFolder = getProjectRootFolder(d.project);
+    var dateFolder = getOrCreateFolder(projectFolder, d.date);
+    var speciesFolder = getOrCreateFolder(dateFolder, d.species);
+    var mimeType = d.mimeType || 'video/mp4';
+    var isImage = mimeType.indexOf('image/') === 0;
+    var mediaSubfolder = getOrCreateFolder(speciesFolder, isImage ? 'Images' : 'Videos');
+    return {
+      status: 'success',
+      folderId: mediaSubfolder.getId(),
+      token: ScriptApp.getOAuthToken()
+    };
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
+// Log an entry after a direct-to-Drive upload completed
+function finalizeUpload(d) {
+  if (!d.fileId) return {status: 'error', message: 'fileId is required'};
+  try {
+    var file = DriveApp.getFileById(d.fileId);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    var driveLink = file.getUrl();
+    addEntry({
+      action: 'add',
+      project: d.project,
+      date: d.date,
+      time: d.time || '',
+      species: d.species,
+      count: d.count || 1,
+      behavior: d.behavior || '',
+      feedingOn: '',
+      latitude: d.latitude || '',
+      longitude: d.longitude || '',
+      locationName: d.locationName || '',
+      mediaLink: driveLink,
+      notes: d.notes || '',
+      customFields: d.customFields || {},
+      featured: d.featured || false
+    });
+    return {status: 'success', driveLink: driveLink};
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
 function uploadVideo(d) {
   if (!d.project) return {status: 'error', message: 'Project is required'};
   if (!d.species) return {status: 'error', message: 'Species is required'};
   if (!d.fileData) return {status: 'error', message: 'No file data'};
-  if (d.fileData.length > 70000000) return {status: 'error', message: 'File too large (max ~50MB)'};
   if (!d.date) return {status: 'error', message: 'Date is required'};
 
   try {
@@ -411,8 +466,8 @@ function uploadVideo(d) {
       count: d.count || 1,
       behavior: d.behavior || '',
       feedingOn: '',
-      latitude: '',
-      longitude: '',
+      latitude: d.latitude || '',
+      longitude: d.longitude || '',
       locationName: d.locationName || '',
       mediaLink: driveLink,
       notes: d.notes || '',
