@@ -711,11 +711,55 @@
                     <input type="email" id="new-email-input" placeholder="email@example.com">
                     <button type="button" class="btn-primary btn-sm" id="add-email-btn">Add</button>
                 </div>
+
+                <div class="schedule-section">
+                    <div class="schedule-section-title">Scheduled Reports</div>
+                    <div class="schedule-row">
+                        <label class="schedule-check-label">
+                            <input type="checkbox" id="sched-monthly-check">
+                            <span>Monthly</span>
+                        </label>
+                        <div class="schedule-fields" id="sched-monthly-fields">
+                            <span class="schedule-label">on day</span>
+                            <select id="sched-monthly-day" class="schedule-select">
+                                <script>for(var d=1;d<=28;d++) document.write('<option value="'+d+'">'+d+'</option>')</script>
+                            </select>
+                            <span class="schedule-label">at</span>
+                            <input type="time" id="sched-monthly-time" class="schedule-select" value="08:00">
+                        </div>
+                    </div>
+                    <div class="schedule-row">
+                        <label class="schedule-check-label">
+                            <input type="checkbox" id="sched-yearly-check">
+                            <span>Yearly</span>
+                        </label>
+                        <div class="schedule-fields" id="sched-yearly-fields">
+                            <span class="schedule-label">on</span>
+                            <select id="sched-yearly-month" class="schedule-select">
+                                <option value="1">January</option><option value="2">February</option>
+                                <option value="3">March</option><option value="4">April</option>
+                                <option value="5">May</option><option value="6">June</option>
+                                <option value="7">July</option><option value="8">August</option>
+                                <option value="9">September</option><option value="10">October</option>
+                                <option value="11">November</option><option value="12">December</option>
+                            </select>
+                            <select id="sched-yearly-day" class="schedule-select">
+                                <script>for(var d=1;d<=28;d++) document.write('<option value="'+d+'">'+d+'</option>')</script>
+                            </select>
+                            <span class="schedule-label">at</span>
+                            <input type="time" id="sched-yearly-time" class="schedule-select" value="08:00">
+                        </div>
+                    </div>
+                    <button type="button" class="btn-secondary btn-sm" id="save-schedule-btn" style="margin-top:8px">
+                        <span class="btn-text">Save Schedule</span>
+                        <span class="btn-loading" hidden><span class="spinner-sm"></span> Saving...</span>
+                    </button>
+                </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn-secondary" id="cancel-email-btn">Cancel</button>
                 <button type="button" class="btn-primary" id="send-report-btn">
-                    <span class="btn-text">Send Report</span>
+                    <span class="btn-text">Send Now</span>
                     <span class="btn-loading" hidden><span class="spinner-sm"></span> Sending...</span>
                 </button>
             </div>

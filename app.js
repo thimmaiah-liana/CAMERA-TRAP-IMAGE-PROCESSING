@@ -1935,6 +1935,7 @@
     var modal = document.getElementById('email-modal');
     modal.hidden = false;
     fetchEmailList();
+    loadScheduleConfig();
 
     document.getElementById('close-email-modal').onclick = function () { modal.hidden = true; };
     document.getElementById('cancel-email-btn').onclick = function () { modal.hidden = true; };
@@ -1943,6 +1944,101 @@
       if (e.key === 'Enter') { e.preventDefault(); addEmailToList(); }
     };
     document.getElementById('send-report-btn').onclick = sendReport;
+    document.getElementById('save-schedule-btn').onclick = saveScheduleConfig;
+
+    // Wire checkbox toggles for schedule fields
+    ['monthly', 'yearly'].forEach(function (type) {
+      var chk = document.getElementById('sched-' + type + '-check');
+      var fields = document.getElementById('sched-' + type + '-fields');
+      chk.onchange = function () {
+        fields.classList.toggle('active', chk.checked);
+      };
+    });
+  }
+
+  function loadScheduleConfig() {
+    if (!state.scriptUrl || !state.currentProject) return;
+    fetch(state.scriptUrl + '?action=getSchedule&project=' + encodeURIComponent(state.currentProject))
+      .then(function (res) { return res.json(); })
+      .then(function (result) {
+        if (result.status !== 'success') return;
+        var schedules = result.schedules || {};
+        ['monthly', 'yearly'].forEach(function (type) {
+          var sched = schedules[type];
+          var chk = document.getElementById('sched-' + type + '-check');
+          var fields = document.getElementById('sched-' + type + '-fields');
+          if (sched) {
+            chk.checked = true;
+            fields.classList.add('active');
+            var hh = String(sched.hour || 8).padStart(2, '0');
+            var mm = String(sched.minute || 0).padStart(2, '0');
+            document.getElementById('sched-' + type + '-time').value = hh + ':' + mm;
+            var dayEl = document.getElementById('sched-' + type + '-day');
+            if (dayEl) dayEl.value = sched.dayOfMonth || 1;
+            if (type === 'yearly') {
+              var monEl = document.getElementById('sched-yearly-month');
+              if (monEl) monEl.value = sched.month || 1;
+            }
+          } else {
+            chk.checked = false;
+            fields.classList.remove('active');
+          }
+        });
+      })
+      .catch(function () {});
+  }
+
+  function saveScheduleConfig() {
+    var btn = document.getElementById('save-schedule-btn');
+    btn.querySelector('.btn-text').hidden = true;
+    btn.querySelector('.btn-loading').hidden = false;
+    btn.disabled = true;
+
+    var tasks = [];
+
+    ['monthly', 'yearly'].forEach(function (type) {
+      var chk = document.getElementById('sched-' + type + '-check');
+      var timeVal = document.getElementById('sched-' + type + '-time').value || '08:00';
+      var parts = timeVal.split(':');
+      var hour = parseInt(parts[0]) || 8;
+      var minute = parseInt(parts[1]) || 0;
+
+      if (chk.checked) {
+        var payload = {
+          action: 'setupSchedule',
+          project: state.currentProject,
+          type: type,
+          hour: hour,
+          minute: minute,
+          dayOfMonth: parseInt((document.getElementById('sched-' + type + '-day') || {}).value) || 1
+        };
+        if (type === 'yearly') {
+          payload.month = parseInt(document.getElementById('sched-yearly-month').value) || 1;
+        }
+        tasks.push(fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(payload) }).then(function (r) { return r.json(); }));
+      } else {
+        tasks.push(fetch(state.scriptUrl, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'removeSchedule', project: state.currentProject, type: type })
+        }).then(function (r) { return r.json(); }));
+      }
+    });
+
+    Promise.all(tasks)
+      .then(function (results) {
+        var errors = results.filter(function (r) { return r.status === 'error'; });
+        if (errors.length) {
+          toast('Schedule save failed: ' + errors[0].message, 'error');
+        } else {
+          toast('Schedule saved — reports will be sent automatically', 'success');
+        }
+      })
+      .catch(function (err) { toast('Save failed: ' + err.message, 'error'); })
+      .finally(function () {
+        btn.querySelector('.btn-text').hidden = false;
+        btn.querySelector('.btn-loading').hidden = true;
+        btn.disabled = false;
+      });
   }
 
   function fetchEmailList() {

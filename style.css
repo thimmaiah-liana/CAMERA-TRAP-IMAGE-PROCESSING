@@ -2236,3 +2236,71 @@ textarea { resize: vertical; }
     .report-period-tabs { overflow-x: auto; }
     .featured-grid { grid-template-columns: 1fr; }
 }
+
+/* ===== Schedule Section ===== */
+.schedule-section {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-subtle);
+}
+
+.schedule-section-title {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+}
+
+.schedule-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 0;
+}
+
+.schedule-check-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    min-width: 90px;
+}
+
+.schedule-fields {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    opacity: 0.4;
+    pointer-events: none;
+    transition: opacity 0.15s;
+}
+
+.schedule-fields.active {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.schedule-label {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.schedule-select {
+    font-size: 13px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+}
+
+input[type="time"].schedule-select {
+    padding: 3px 6px;
+}

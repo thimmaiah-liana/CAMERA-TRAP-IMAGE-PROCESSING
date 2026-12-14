@@ -47,6 +47,12 @@ function doPost(e) {
         return respond(editEntry(d));
       case 'sendReport':
         return respond(sendReportEmail(d));
+      case 'setupSchedule':
+        return respond(setupSchedule(d));
+      case 'removeSchedule':
+        return respond(removeSchedule(d));
+      case 'getSchedule':
+        return respond(getSchedule(d));
       default:
         return respond({status: 'error', message: 'Unknown action'});
     }
@@ -506,4 +512,195 @@ function sendReportEmail(d) {
   }
   if (errors.length) return {status: 'error', message: 'Failed for: ' + errors.join('; ')};
   return {status: 'success', message: 'Sent to ' + d.emails.length + ' recipient(s)'};
+}
+
+// ===== Scheduled Reports =====
+
+function setupSchedule(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  if (!d.type || (d.type !== 'monthly' && d.type !== 'yearly')) {
+    return {status: 'error', message: 'type must be monthly or yearly'};
+  }
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+
+    // Remove existing schedule for this project+type
+    schedules = schedules.filter(function(s) { return !(s.project === d.project && s.type === d.type); });
+
+    // Add new schedule
+    schedules.push({
+      project: d.project,
+      type: d.type,
+      hour: parseInt(d.hour) || 8,
+      minute: parseInt(d.minute) || 0,
+      dayOfMonth: parseInt(d.dayOfMonth) || 1,
+      month: parseInt(d.month) || 1
+    });
+
+    props.setProperty('schedules', JSON.stringify(schedules));
+
+    // Ensure the daily trigger exists
+    ensureDailyTrigger_();
+
+    return {status: 'success', message: 'Schedule saved'};
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
+function removeSchedule(d) {
+  if (!d.project || !d.type) return {status: 'error', message: 'project and type required'};
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+    schedules = schedules.filter(function(s) { return !(s.project === d.project && s.type === d.type); });
+    props.setProperty('schedules', JSON.stringify(schedules));
+    return {status: 'success', message: 'Schedule removed'};
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
+function getSchedule(d) {
+  if (!d.project) return {status: 'error', message: 'Project is required'};
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+    var result = {};
+    schedules.filter(function(s) { return s.project === d.project; }).forEach(function(s) {
+      result[s.type] = s;
+    });
+    return {status: 'success', schedules: result};
+  } catch (err) {
+    return {status: 'error', message: err.toString()};
+  }
+}
+
+// Called by time-based trigger every day
+function runScheduledReport() {
+  var now = new Date();
+  var today = now.getDate();
+  var currentMonth = now.getMonth() + 1;
+  var currentHour = now.getHours();
+
+  var props = PropertiesService.getScriptProperties();
+  var schedules = JSON.parse(props.getProperty('schedules') || '[]');
+
+  schedules.forEach(function(sched) {
+    if (Math.abs(currentHour - sched.hour) > 1) return; // Only run near scheduled hour
+    var shouldRun = false;
+    if (sched.type === 'monthly' && sched.dayOfMonth === today) {
+      shouldRun = true;
+    } else if (sched.type === 'yearly' && sched.dayOfMonth === today && sched.month === currentMonth) {
+      shouldRun = true;
+    }
+    if (shouldRun) {
+      try { sendScheduledReport_(sched); } catch (e) {}
+    }
+  });
+}
+
+function sendScheduledReport_(sched) {
+  var emailsCfg = getConfig(sched.project, 'emailList');
+  if (!emailsCfg || emailsCfg.status !== 'success' || !emailsCfg.value) return;
+  var emails = emailsCfg.value.split(',').map(function(e) { return e.trim(); }).filter(Boolean);
+  if (!emails.length) return;
+
+  var now = new Date();
+  var periodLabel, startDate;
+  if (sched.type === 'monthly') {
+    var d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    startDate = new Date(d.getFullYear(), d.getMonth(), 1);
+    var endDate = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+    periodLabel = d.toLocaleString('default', {month: 'long', year: 'numeric'});
+  } else {
+    var yr = now.getFullYear() - 1;
+    startDate = new Date(yr, 0, 1);
+    var endDate = new Date(yr, 11, 31);
+    periodLabel = String(yr);
+  }
+
+  // Read observations for the period
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(sched.project);
+  if (!sheet) return;
+  var last = sheet.getLastRow();
+  if (last <= 1) return;
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var dateIdx = headers.indexOf('Date');
+  var speciesIdx = headers.indexOf('Species');
+  var countIdx = headers.indexOf('Count');
+  if (dateIdx < 0 || speciesIdx < 0) return;
+
+  var data = sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).getValues();
+  var obs = data.filter(function(row) {
+    var d = new Date(row[dateIdx]);
+    return d >= startDate && d <= endDate;
+  });
+
+  var speciesCounts = {};
+  var totalIndiv = 0;
+  obs.forEach(function(row) {
+    var sp = row[speciesIdx];
+    var cnt = countIdx >= 0 ? (parseInt(row[countIdx]) || 1) : 1;
+    if (sp) speciesCounts[sp] = (speciesCounts[sp] || 0) + cnt;
+    totalIndiv += cnt;
+  });
+
+  var speciesEntries = Object.keys(speciesCounts).map(function(k) { return [k, speciesCounts[k]]; })
+    .sort(function(a, b) { return b[1] - a[1]; });
+
+  var topRows = speciesEntries.slice(0, 10).map(function(e) {
+    return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + e[0] +
+      '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right">' + e[1] + '</td></tr>';
+  }).join('');
+
+  var reportType = sched.type === 'monthly' ? 'Monthly' : 'Annual';
+  var body = '<div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">' +
+    '<div style="background:#1B7A5A;color:white;padding:20px 24px;border-radius:10px 10px 0 0">' +
+    '<h1 style="margin:0;font-size:22px">SnapWild ' + reportType + ' Report</h1>' +
+    '<p style="margin:4px 0 0;opacity:0.85;font-size:14px">' + sched.project + ' &middot; ' + periodLabel + '</p></div>' +
+    '<div style="padding:24px;background:#f9fafb;border:1px solid #e5e7eb;border-top:none">' +
+    '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>' +
+    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + obs.length + '</div><div style="font-size:12px;color:#666">Observations</div></td>' +
+    '<td style="width:12px"></td>' +
+    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + speciesEntries.length + '</div><div style="font-size:12px;color:#666">Species</div></td>' +
+    '<td style="width:12px"></td>' +
+    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + totalIndiv + '</div><div style="font-size:12px;color:#666">Individuals</div></td>' +
+    '</tr></table>' +
+    '<h2 style="font-size:16px;margin-bottom:8px;color:#1a1a2e">Top Species</h2>' +
+    '<table style="width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">' +
+    '<tr><th style="padding:8px 12px;text-align:left;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Species</th><th style="padding:8px 12px;text-align:right;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Count</th></tr>' +
+    topRows + '</table>' +
+    '</div>' +
+    '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Auto-generated by SnapWild &middot; ' + sched.type + ' schedule</div></div>';
+
+  emails.forEach(function(email) {
+    try {
+      MailApp.sendEmail({
+        to: email,
+        subject: 'SnapWild ' + reportType + ' Report: ' + sched.project + ' (' + periodLabel + ')',
+        htmlBody: body
+      });
+    } catch (e) {}
+  });
+}
+
+function ensureDailyTrigger_() {
+  var props = PropertiesService.getScriptProperties();
+  var existingId = props.getProperty('daily_trigger_id');
+  if (existingId) {
+    // Check if trigger still exists
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getUniqueId() === existingId) return; // Already exists
+    }
+  }
+  // Create new daily trigger at midnight; runScheduledReport checks hour proximity
+  var trigger = ScriptApp.newTrigger('runScheduledReport')
+    .timeBased()
+    .everyHours(1)
+    .create();
+  props.setProperty('daily_trigger_id', trigger.getUniqueId());
 }
