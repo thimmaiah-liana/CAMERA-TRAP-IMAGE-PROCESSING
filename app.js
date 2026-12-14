@@ -1945,6 +1945,14 @@
     document.getElementById('send-report-btn').onclick = sendReport;
     document.getElementById('save-schedule-btn').onclick = saveScheduleConfig;
 
+    // Populate day dropdowns correctly
+    populateScheduleDays('monthly', null);
+    populateScheduleDays('yearly', parseInt(document.getElementById('sched-yearly-month').value));
+    document.getElementById('sched-yearly-month').onchange = function () {
+      var currentDay = parseInt(document.getElementById('sched-yearly-day').value) || 1;
+      populateScheduleDays('yearly', parseInt(this.value), currentDay);
+    };
+
     // Wire checkbox toggles for schedule fields
     ['weekly', 'monthly', 'yearly'].forEach(function (type) {
       var chk = document.getElementById('sched-' + type + '-check');
@@ -1953,6 +1961,28 @@
         fields.classList.toggle('active', chk.checked);
       };
     });
+  }
+
+  function daysInMonth(month, year) {
+    // month: 1-12. Use year 2000 (a leap year) so Feb shows 29 for monthly picker.
+    return new Date(year || 2000, month, 0).getDate();
+  }
+
+  function populateScheduleDays(type, month, keepDay) {
+    var sel = document.getElementById('sched-' + type + '-day');
+    if (!sel) return;
+    var maxDay = type === 'monthly'
+      ? 28  // monthly: cap at 28 so the schedule fires every month without skipping
+      : daysInMonth(month || 1, new Date().getFullYear());
+    var prev = keepDay || parseInt(sel.value) || 1;
+    sel.innerHTML = '';
+    for (var d = 1; d <= maxDay; d++) {
+      var opt = document.createElement('option');
+      opt.value = d;
+      opt.textContent = d;
+      sel.appendChild(opt);
+    }
+    sel.value = Math.min(prev, maxDay);
   }
 
   function loadScheduleConfig() {
@@ -1981,7 +2011,10 @@
             }
             if (type === 'yearly') {
               var monEl = document.getElementById('sched-yearly-month');
-              if (monEl) monEl.value = sched.month || 1;
+              if (monEl) {
+                monEl.value = sched.month || 1;
+                populateScheduleDays('yearly', parseInt(monEl.value), sched.dayOfMonth || 1);
+              }
             }
           } else {
             chk.checked = false;
