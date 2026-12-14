@@ -40,7 +40,6 @@
     setupLocation();
     setupCustomFields();
     setDefaultDateTime();
-    setupThemePicker();
     setupProjectHome();
     setupVideoReview();
     setupGallery();
@@ -51,9 +50,20 @@
 
     showView('projects');
     document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
-    fetchProjects().catch(function () {
-      toast('Could not connect to server', 'error');
-    });
+    fetchProjects()
+      .catch(function () { toast('Could not connect to server', 'error'); })
+      .finally(function () { dismissSplash(); });
+
+    // Dismiss after max 2.2s regardless
+    setTimeout(dismissSplash, 2200);
+  }
+
+  function dismissSplash() {
+    var splash = document.getElementById('splash-screen');
+    if (splash && !splash.classList.contains('hidden')) {
+      splash.classList.add('hidden');
+      setTimeout(function () { if (splash.parentNode) splash.parentNode.removeChild(splash); }, 600);
+    }
   }
 
   // ===== Navigation =====
