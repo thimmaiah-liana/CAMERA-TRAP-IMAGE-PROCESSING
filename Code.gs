@@ -503,14 +503,20 @@ function sendReportEmail(d) {
   }
   if (d.emails.length > 10) return {status: 'error', message: 'Maximum 10 recipients allowed'};
   var body = d.htmlBody || '<p>No report content available.</p>';
+  var attachment = null;
+  if (d.attachmentHtml) {
+    try {
+      attachment = Utilities.newBlob(d.attachmentHtml, 'text/html', d.attachmentName || 'SnapWild_Report.html');
+    } catch (e) {
+      // attachment creation failed — send without it
+    }
+  }
   var errors = [];
   for (var i = 0; i < d.emails.length; i++) {
     try {
-      MailApp.sendEmail({
-        to: d.emails[i],
-        subject: d.subject,
-        htmlBody: body
-      });
+      var opts = { to: d.emails[i], subject: d.subject, htmlBody: body };
+      if (attachment) opts.attachments = [attachment];
+      MailApp.sendEmail(opts);
     } catch (err) {
       errors.push(d.emails[i] + ': ' + err.toString());
     }

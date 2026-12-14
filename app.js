@@ -18,6 +18,11 @@
   };
 
   var charts = {};
+
+  // Pre-fetch Chart.js source so reports are self-contained (no CDN dependency)
+  var _chartJsSrcPromise = fetch('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js')
+    .then(function (r) { return r.text(); })
+    .catch(function () { return null; });
   var tableSortCol = null;
   var tableSortAsc = true;
   var tableSearchQuery = '';
@@ -1765,14 +1770,7 @@
     }
   }
 
-  function generateHTMLReport() {
-    var obs = getFilteredObservations();
-    if (!obs.length) {
-      toast('No data for the selected period', 'error');
-      return;
-    }
-
-    var periodLabel = getReportPeriodLabel();
+  function buildReportHtml(obs, project, periodLabel, chartJsSrc) {
     var speciesCounts = {};
     var totalIndiv = 0;
     var hourCounts = new Array(24).fill(0);
@@ -1808,8 +1806,7 @@
     if (featuredObs.length) {
       featuredHtml = '<h2 style="color:#D97706;border-color:#F59E0B">' +
         '<svg width="18" height="18" viewBox="0 0 24 24" fill="#F59E0B" style="vertical-align:middle;margin-right:6px"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
-        'Featured Media</h2>' +
-        '<div class="featured">';
+        'Featured Media</h2><div class="featured">';
       featuredObs.forEach(function (o) {
         var thumb = getThumbnailUrl(o.mediaLink);
         featuredHtml += '<div class="feat-card">' +
@@ -1867,17 +1864,21 @@
       spActData[o.species][h] += o.count;
     });
     var spActNames = Object.keys(spActData).sort(function (a, b) {
-      var sa = spActData[a].reduce(function (s, v) { return s + v; }, 0);
-      var sb = spActData[b].reduce(function (s, v) { return s + v; }, 0);
-      return sb - sa;
+      return spActData[b].reduce(function (s, v) { return s + v; }, 0) -
+             spActData[a].reduce(function (s, v) { return s + v; }, 0);
     }).slice(0, 8);
 
     var chartColors = ['#00E5A0','#4FC3F7','#FFB347','#FF6B9D','#B39DDB','#FF8A65','#F9E04B','#80DEEA'];
 
-    var html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<title>SnapWild Report — ' + escapeHtml(state.currentProject) + '</title>' +
+    // Embed Chart.js inline if available, otherwise fall back to CDN
+    var chartScriptTag = chartJsSrc
+      ? '<script>' + chartJsSrc + '<\/script>'
+      : '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js"><\/script>';
+
+    return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>SnapWild Report — ' + escapeHtml(project) + '</title>' +
       '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">' +
-      '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js"><\/script>' +
+      chartScriptTag +
       '<style>' +
       '*{margin:0;padding:0;box-sizing:border-box}' +
       'body{font-family:"Inter",-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;padding:0;line-height:1.5}' +
@@ -1906,12 +1907,11 @@
       'th{background:#f0f9f5;font-weight:600;color:#1B7A5A;position:sticky;top:0}' +
       'tr:nth-child(even){background:#fafafa}tr:hover{background:#f0f9f5}' +
       '.footer{margin-top:40px;padding:20px;border-top:2px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
-      '.footer img{height:20px;vertical-align:middle;margin-right:4px}' +
       '@media print{.header{margin-bottom:16px;padding:20px}body{font-size:12px}.charts{grid-template-columns:1fr}.chart-wrap,.feat-card{break-inside:avoid}}' +
       '@media (max-width:640px){.kpis{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.featured{grid-template-columns:1fr}}' +
       '</style></head><body>' +
       '<div class="header">' +
-      '<h1>SnapWild — ' + escapeHtml(state.currentProject) + '</h1>' +
+      '<h1>SnapWild — ' + escapeHtml(project) + '</h1>' +
       '<p class="meta">Wildlife Camera Trap Survey Report</p>' +
       '<span class="period-badge">' + escapeHtml(periodLabel) + ' &nbsp;|&nbsp; ' + escapeHtml(dateRange) + '</span>' +
       '<p class="meta" style="margin-top:8px">Generated: ' + new Date().toLocaleDateString('en-US', {year:'numeric',month:'long',day:'numeric'}) + '</p>' +
@@ -1939,24 +1939,37 @@
       '<script>' +
       'Chart.defaults.animation.duration=800;Chart.defaults.animation.easing="easeOutQuart";' +
       'var cc=' + JSON.stringify(chartColors) + ';' +
-      'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
+      'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.x+" individuals";}}}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
       'new Chart(document.getElementById("c-behavior"),{type:"doughnut",data:{labels:' + behaviorLabels + ',datasets:[{data:' + behaviorData + ',backgroundColor:cc,borderWidth:2,borderColor:"#fff"}]},options:{responsive:true,plugins:{legend:{position:"right",labels:{boxWidth:12,padding:8,font:{size:11}}}}}});' +
-      'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
-      'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + ',pointHoverRadius:7,pointHoverBorderWidth:2}]},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:false},tooltip:{callbacks:{title:function(items){return items[0].label},label:function(ctx){return ctx.parsed.y+" observations";}},displayColors:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
-      (spActNames.length ? 'new Chart(document.getElementById("c-sp-activity"),{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(spActNames.map(function (sp, i) { return { label: sp, data: spActData[sp], borderColor: chartColors[i % chartColors.length], backgroundColor: 'transparent', borderWidth: 2, fill: false, tension: 0.3, pointRadius: 3, pointHoverRadius: 7, pointHoverBorderWidth: 2 }; })) + '},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},tooltip:{callbacks:{title:function(items){return "Hour "+items[0].label},label:function(ctx){return ctx.dataset.label+": "+ctx.parsed.y+" detections";}},displayColors:false}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false},title:{display:true,text:"Detections"}}}}});' : '') +
+      'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.y+" obs";},title:function(i){return "Hour: "+i[0].label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
+      'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + ',pointHoverRadius:7,pointHoverBorderWidth:2}]},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].label},label:function(ctx){return ctx.parsed.y+" observations";}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
+      (spActNames.length ? 'new Chart(document.getElementById("c-sp-activity"),{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(spActNames.map(function (sp, i) { return { label: sp, data: spActData[sp], borderColor: chartColors[i % chartColors.length], backgroundColor: 'transparent', borderWidth: 2.5, fill: false, tension: 0.3, pointRadius: 3, pointHoverRadius: 7, pointHoverBorderWidth: 2 }; })) + '},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].dataset.label},label:function(ctx){return ctx.parsed.y+" detections at "+ctx.label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false},title:{display:true,text:"Detections"}}}}});' : '') +
       '<\/script></body></html>';
+  }
 
-    var blob = new Blob([html], { type: 'text/html' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    var suffix = reportPeriod === 'all' ? '' : '_' + getReportPeriodLabel().replace(/\s+/g, '_');
-    a.download = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + suffix + '.html';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    toast('Report downloaded!', 'success');
+  function generateHTMLReport() {
+    var obs = getFilteredObservations();
+    if (!obs.length) {
+      toast('No data for the selected period', 'error');
+      return;
+    }
+    var periodLabel = getReportPeriodLabel();
+    var suffix = reportPeriod === 'all' ? '' : '_' + periodLabel.replace(/\s+/g, '_');
+    var filename = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + suffix + '.html';
+
+    _chartJsSrcPromise.then(function (chartJsSrc) {
+      var html = buildReportHtml(obs, state.currentProject, periodLabel, chartJsSrc);
+      var blob = new Blob([html], { type: 'text/html' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast('Report downloaded!', 'success');
+    });
   }
 
   // ===== Email Modal =====
@@ -3112,6 +3125,10 @@
       '</div>' +
       '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Generated by SnapWild &middot; Camera Trap Data Management</div></div>';
 
+    // Build the interactive HTML report to attach (uses CDN for smaller payload)
+    var attachmentHtml = buildReportHtml(obs, state.currentProject, 'All Time', null);
+    var attachmentName = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + '.html';
+
     fetch(state.scriptUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -3119,7 +3136,9 @@
         action: 'sendReport',
         emails: emailList,
         subject: 'SnapWild Report: ' + state.currentProject + ' (' + new Date().toLocaleDateString() + ')',
-        htmlBody: emailBody
+        htmlBody: emailBody,
+        attachmentHtml: attachmentHtml,
+        attachmentName: attachmentName
       })
     }).then(function (res) { return res.json(); })
       .then(function (result) {
