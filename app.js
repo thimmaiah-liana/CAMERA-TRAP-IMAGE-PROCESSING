@@ -30,6 +30,7 @@
   var TABLE_PAGE_SIZE = 50;
   var THEME_KEY = 'snapwild_color_theme';
   var emailList = [];
+  var indepThreshold = 30; // minutes; 0 = disabled
 
   // ===== Init =====
   document.addEventListener('DOMContentLoaded', init);
@@ -874,6 +875,7 @@
     contentEl.hidden = false;
 
     renderKPIs();
+    renderIndependentEventsSummary();
     renderFeaturedMedia();
     renderDataTable();
     renderGallery();
@@ -882,6 +884,9 @@
       renderActivityChart();
       renderTimelineChart();
       renderSpeciesActivityChart();
+      renderKDEActivityChart();
+      renderAccumulationChart();
+      renderOverlapMatrix();
     });
   }
 
@@ -1279,6 +1284,471 @@
     });
 
     document.getElementById('chart-species-activity').parentElement.style.height = '300px';
+  }
+
+  // ===== Statistical Analytics =====
+
+  function parseObsTimeFrac(o) {
+    if (!o.time) return null;
+    var parts = o.time.split(':');
+    var h = parseInt(parts[0]);
+    var m = parseInt(parts[1] || '0');
+    if (isNaN(h) || isNaN(m)) return null;
+    return (h * 60 + m) / 1440;
+  }
+
+  function parseObsMs(o) {
+    if (!o.date) return null;
+    var t = o.time || '00:00';
+    var ts = new Date(o.date + 'T' + t + ':00').getTime();
+    return isNaN(ts) ? null : ts;
+  }
+
+  function getIndependentEvents(obs, thresholdMin) {
+    if (!thresholdMin || thresholdMin <= 0) return obs.slice();
+    var byKey = {};
+    obs.forEach(function (o) {
+      var loc = (o.locationName || (o.latitude + '|' + o.longitude) || '').trim();
+      var key = (o.species || '') + '|||' + loc;
+      if (!byKey[key]) byKey[key] = [];
+      byKey[key].push(o);
+    });
+    var result = [];
+    Object.keys(byKey).forEach(function (key) {
+      var group = byKey[key].slice().sort(function (a, b) {
+        var ta = parseObsMs(a), tb = parseObsMs(b);
+        if (ta === null) return 1;
+        if (tb === null) return -1;
+        return ta - tb;
+      });
+      var lastMs = -Infinity;
+      group.forEach(function (o) {
+        var t = parseObsMs(o);
+        var diff = (t !== null && lastMs !== -Infinity) ? (t - lastMs) / 60000 : Infinity;
+        if (diff >= thresholdMin) {
+          result.push(o);
+          if (t !== null) lastMs = t;
+        }
+      });
+    });
+    return result;
+  }
+
+  function besselI0(kappa) {
+    var sum = 1, term = 1;
+    for (var k = 1; k <= 20; k++) {
+      term *= (kappa * kappa) / (4 * k * k);
+      sum += term;
+      if (term < 1e-12) break;
+    }
+    return sum;
+  }
+
+  function vonMisesKDEAt(timeFracs, kappa, evalFrac) {
+    var n = timeFracs.length;
+    if (!n) return 0;
+    var theta = evalFrac * 2 * Math.PI;
+    var I0 = besselI0(kappa);
+    var sum = 0;
+    for (var j = 0; j < n; j++) sum += Math.exp(kappa * Math.cos(theta - timeFracs[j] * 2 * Math.PI));
+    return sum / (n * 2 * Math.PI * I0);
+  }
+
+  function computeKDE24(timeFracs, kappa) {
+    var result = [];
+    for (var h = 0; h < 24; h++) result.push(vonMisesKDEAt(timeFracs, kappa, h / 24));
+    return result;
+  }
+
+  function chooseKappa(n) {
+    if (n < 15) return 1.5;
+    if (n < 30) return 2.5;
+    if (n < 60) return 3.5;
+    return 4.5;
+  }
+
+  function getDielClass(timeFracs) {
+    if (!timeFracs.length) return { label: '—', css: 'diel-unknown', pct: 0 };
+    var night = 0, day = 0;
+    timeFracs.forEach(function (t) {
+      // Night: 19:00-06:00 (frac 0.792-1 and 0-0.25); Day: 07:00-18:00 (frac 0.292-0.75)
+      if (t >= 0.792 || t < 0.25) night++;
+      else if (t >= 0.292 && t < 0.75) day++;
+    });
+    var n = timeFracs.length;
+    var pNight = night / n, pDay = day / n, pTwi = 1 - pNight - pDay;
+    if (pNight >= 0.60) return { label: 'Nocturnal', css: 'diel-nocturnal', pct: Math.round(pNight * 100) };
+    if (pDay >= 0.60) return { label: 'Diurnal', css: 'diel-diurnal', pct: Math.round(pDay * 100) };
+    if (pTwi >= 0.35) return { label: 'Crepuscular', css: 'diel-crepuscular', pct: Math.round(pTwi * 100) };
+    return { label: 'Cathemeral', css: 'diel-cathemeral', pct: 100 };
+  }
+
+  function sampleEvenly(arr, maxN) {
+    if (arr.length <= maxN) return arr;
+    var result = [], step = arr.length / maxN;
+    for (var i = 0; i < maxN; i++) result.push(arr[Math.floor(i * step)]);
+    return result;
+  }
+
+  function computeDelta4(timeFracsA, timeFracsB) {
+    var nA = timeFracsA.length, nB = timeFracsB.length;
+    if (nA < 10 || nB < 10) return null;
+    // Sample to max 150 for performance; keep actual n for bandwidth
+    var sA = sampleEvenly(timeFracsA, 150), sB = sampleEvenly(timeFracsB, 150);
+    var kappaA = chooseKappa(nA), kappaB = chooseKappa(nB);
+    var I0A = besselI0(kappaA), I0B = besselI0(kappaB);
+    var angA = sA.map(function (t) { return t * 2 * Math.PI; });
+    var angB = sB.map(function (t) { return t * 2 * Math.PI; });
+
+    function evalKDE(angles, kappa, I0, theta) {
+      var s = 0;
+      for (var i = 0; i < angles.length; i++) s += Math.exp(kappa * Math.cos(theta - angles[i]));
+      return s / (angles.length * 2 * Math.PI * I0);
+    }
+
+    var sum1 = 0;
+    for (var i = 0; i < angA.length; i++) {
+      var fA = evalKDE(angA, kappaA, I0A, angA[i]);
+      var gB = evalKDE(angB, kappaB, I0B, angA[i]);
+      sum1 += fA > 1e-15 ? Math.min(1, gB / fA) : 0;
+    }
+    var sum2 = 0;
+    for (var i = 0; i < angB.length; i++) {
+      var fA2 = evalKDE(angA, kappaA, I0A, angB[i]);
+      var gB2 = evalKDE(angB, kappaB, I0B, angB[i]);
+      sum2 += gB2 > 1e-15 ? Math.min(1, fA2 / gB2) : 0;
+    }
+    return Math.min(1, (sum1 / angA.length + sum2 / angB.length) / 2);
+  }
+
+  function renderIndependentEventsSummary() {
+    var obs = getFilteredObservations();
+    var el = document.getElementById('indep-events-summary');
+    if (!el || !obs.length) return;
+    var threshold = indepThreshold;
+    if (!threshold) {
+      el.innerHTML = '<p class="chart-subtitle" style="padding:8px 0">Filter off — all ' + obs.length + ' observations used in the charts above.</p>';
+      return;
+    }
+    var indepObs = getIndependentEvents(obs, threshold);
+    var pct = Math.round((1 - indepObs.length / obs.length) * 100);
+
+    var speciesCounts = {}, speciesIndep = {};
+    obs.forEach(function (o) { if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + 1; });
+    indepObs.forEach(function (o) { if (o.species) speciesIndep[o.species] = (speciesIndep[o.species] || 0) + 1; });
+
+    var html = '<div class="indep-summary">' +
+      '<div class="indep-stat"><span class="indep-num">' + obs.length + '</span><span class="indep-lbl">Total observations</span></div>' +
+      '<div class="indep-arrow">→</div>' +
+      '<div class="indep-stat"><span class="indep-num">' + indepObs.length + '</span><span class="indep-lbl">Independent events</span></div>' +
+      '<div class="indep-reduction"><b>' + pct + '%</b> redundant detections filtered at ' + threshold + '-min threshold</div>' +
+      '</div>';
+
+    var top = Object.keys(speciesCounts).sort(function (a, b) { return speciesCounts[b] - speciesCounts[a]; }).slice(0, 10);
+    if (top.length > 1) {
+      html += '<div style="overflow-x:auto"><table class="indep-table"><thead><tr><th>Species</th><th>All obs</th><th>Independent</th><th>Retained %</th></tr></thead><tbody>';
+      top.forEach(function (sp) {
+        var total = speciesCounts[sp], indep = speciesIndep[sp] || 0;
+        var keep = total ? Math.round((indep / total) * 100) : 0;
+        html += '<tr><td>' + escapeHtml(sp) + '</td><td>' + total + '</td><td>' + indep + '</td>' +
+          '<td><div class="indep-bar-wrap"><div class="indep-bar" style="width:' + keep + '%"></div><span>' + keep + '%</span></div></td></tr>';
+      });
+      html += '</tbody></table></div>';
+    }
+    el.innerHTML = html;
+  }
+
+  function renderKDEActivityChart() {
+    var obs = getFilteredObservations();
+    var speciesTimeFracs = {};
+    obs.forEach(function (o) {
+      var t = parseObsTimeFrac(o);
+      if (t === null || !o.species) return;
+      if (!speciesTimeFracs[o.species]) speciesTimeFracs[o.species] = [];
+      speciesTimeFracs[o.species].push(t);
+    });
+
+    var speciesNames = Object.keys(speciesTimeFracs)
+      .filter(function (sp) { return speciesTimeFracs[sp].length >= 5; })
+      .sort(function (a, b) { return speciesTimeFracs[b].length - speciesTimeFracs[a].length; })
+      .slice(0, 6);
+
+    var dielEl = document.getElementById('diel-classification');
+    if (dielEl) {
+      if (speciesNames.length) {
+        var badges = speciesNames.map(function (sp) {
+          var d = getDielClass(speciesTimeFracs[sp]);
+          var n = speciesTimeFracs[sp].length;
+          return '<span class="diel-badge ' + d.css + '">' +
+            '<span class="diel-sp">' + escapeHtml(sp) + '</span>' +
+            '<span class="diel-label">' + d.label + '</span>' +
+            (n >= 10 ? '<span class="diel-pct">' + d.pct + '%</span>' : '<span class="diel-pct low-n">n=' + n + '</span>') +
+            '</span>';
+        }).join('');
+        dielEl.innerHTML = '<div class="diel-row">' + badges + '</div>';
+      } else {
+        dielEl.innerHTML = '';
+      }
+    }
+
+    var canvas = document.getElementById('chart-kde-activity');
+    if (!speciesNames.length) {
+      if (canvas) canvas.closest('.chart-wrap').innerHTML = '<p class="chart-subtitle" style="padding:16px 0">Need ≥5 events per species for activity curves.</p>';
+      return;
+    }
+
+    var labels = [];
+    for (var h = 0; h < 24; h++) labels.push(String(h).padStart(2, '0') + ':00');
+
+    var spColors = ['#00E5A0', '#4FC3F7', '#FFB347', '#FF6B9D', '#B39DDB', '#FF8A65'];
+    var c = getChartColors();
+
+    var datasets = speciesNames.map(function (sp, i) {
+      var fracs = speciesTimeFracs[sp];
+      var kde = computeKDE24(fracs, chooseKappa(fracs.length));
+      var col = spColors[i % spColors.length];
+      return {
+        label: sp + ' (n=' + fracs.length + ')',
+        data: kde,
+        borderColor: col,
+        backgroundColor: col + '12',
+        borderWidth: 2.5,
+        fill: false,
+        tension: 0.5,
+        pointRadius: 0,
+        pointHoverRadius: 5
+      };
+    });
+
+    var nightShadePlugin = {
+      id: 'nightShadeKDE',
+      beforeDraw: function (chart) {
+        var xScale = chart.scales.x, yScale = chart.scales.y;
+        if (!xScale || !yScale) return;
+        var ctx = chart.ctx;
+        ctx.save();
+        ctx.fillStyle = 'rgba(10, 20, 15, 0.20)';
+        // Before 06:00 (index 0–5)
+        ctx.fillRect(xScale.getPixelForValue(0), yScale.top,
+          xScale.getPixelForValue(6) - xScale.getPixelForValue(0), yScale.height);
+        // After 19:00 (index 19–23) - extend to right edge
+        ctx.fillRect(xScale.getPixelForValue(19), yScale.top,
+          xScale.right - xScale.getPixelForValue(19), yScale.height);
+        ctx.restore();
+      }
+    };
+
+    if (charts.kdeActivity) charts.kdeActivity.destroy();
+    if (canvas) canvas.closest('.chart-wrap').style.height = '260px';
+
+    charts.kdeActivity = new Chart(canvas, {
+      type: 'line',
+      data: { labels: labels, datasets: datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true, position: 'top',
+            labels: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, boxWidth: 12, padding: 12 }
+          },
+          tooltip: {
+            backgroundColor: '#111A16', titleColor: '#fff', bodyColor: '#A8C4B0',
+            borderColor: '#1E3528', borderWidth: 1,
+            titleFont: { family: "'Inter', sans-serif", size: 12, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 11 },
+            cornerRadius: 6, padding: 8,
+            callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(4); } }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 }, maxRotation: 0, callback: function (v, i) { return i % 2 === 0 ? labels[i] : ''; } },
+            border: { display: false }
+          },
+          y: {
+            grid: { color: c.grid },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 }, callback: function (v) { return v.toFixed(3); } },
+            beginAtZero: true, border: { display: false },
+            title: { display: true, text: 'Detection density (KDE)', color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 } }
+          }
+        }
+      },
+      plugins: [nightShadePlugin]
+    });
+  }
+
+  function renderAccumulationChart() {
+    var obs = getFilteredObservations();
+    if (!obs.length) return;
+
+    var byDate = {};
+    obs.forEach(function (o) {
+      if (!o.date || !o.species) return;
+      if (!byDate[o.date]) byDate[o.date] = {};
+      byDate[o.date][o.species] = true;
+    });
+    var dates = Object.keys(byDate).sort();
+    if (dates.length < 2) return;
+
+    var seen = {}, labels = [], data = [];
+    dates.forEach(function (d) {
+      Object.keys(byDate[d]).forEach(function (sp) { seen[sp] = true; });
+      labels.push(formatDate(d));
+      data.push(Object.keys(seen).length);
+    });
+
+    var S_obs = data[data.length - 1];
+    var T = dates.length;
+    var speciesDateCount = {};
+    dates.forEach(function (d) {
+      Object.keys(byDate[d]).forEach(function (sp) { speciesDateCount[sp] = (speciesDateCount[sp] || 0) + 1; });
+    });
+    var Q1 = 0, Q2 = 0;
+    Object.values(speciesDateCount).forEach(function (cnt) { if (cnt === 1) Q1++; else if (cnt === 2) Q2++; });
+    var chao2 = Q2 > 0
+      ? S_obs + ((T - 1) / T) * (Q1 * Q1) / (2 * Q2)
+      : (Q1 > 0 ? S_obs + ((T - 1) / T) * Q1 * (Q1 - 1) / 2 : S_obs);
+    chao2 = Math.round(chao2);
+    var Ĉ = (Q1 > 0 && (Q1 + 2 * Q2) > 0)
+      ? (1 - (Q1 / T) * ((T - 1) * Q1 / ((T - 1) * Q1 + 2 * Q2))).toFixed(3)
+      : '1.000';
+
+    var statsEl = document.getElementById('accumulation-stats');
+    if (statsEl) {
+      statsEl.innerHTML = '<div class="accum-stats">' +
+        '<span><b>' + S_obs + '</b> species observed</span>' +
+        '<span class="accum-sep">·</span>' +
+        '<span>Chao2 est: <b>~' + chao2 + '</b></span>' +
+        '<span class="accum-sep">·</span>' +
+        '<span>Coverage Ĉ: <b>' + Ĉ + '</b></span>' +
+        (Q1 > 0 ? '<span class="accum-sep">·</span><span class="accum-note">Q1=' + Q1 + ' rare, Q2=' + Q2 + ' species</span>' : '') +
+        '</div>';
+    }
+
+    var c = getChartColors();
+    if (charts.accumulation) charts.accumulation.destroy();
+    var canvas = document.getElementById('chart-accumulation');
+    if (!canvas) return;
+
+    charts.accumulation = new Chart(canvas, {
+      type: 'line',
+      data: {
+        labels: labels,
+        datasets: [{
+          label: 'Species detected',
+          data: data,
+          borderColor: c.primary,
+          backgroundColor: c.primary + '20',
+          borderWidth: 2.5,
+          fill: true,
+          stepped: 'before',
+          pointRadius: data.length > 30 ? 0 : 4,
+          pointHoverRadius: 6,
+          pointBackgroundColor: c.surface,
+          pointBorderColor: c.primary,
+          pointBorderWidth: 2
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: '#111A16', titleColor: '#fff', bodyColor: '#A8C4B0',
+            borderColor: '#1E3528', borderWidth: 1,
+            titleFont: { family: "'Inter', sans-serif", size: 12, weight: '600' },
+            bodyFont: { family: "'Inter', sans-serif", size: 11 },
+            cornerRadius: 6, padding: 8,
+            callbacks: { label: function (ctx) { return ctx.parsed.y + ' species detected'; } }
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, maxRotation: 0, maxTicksLimit: 10 },
+            border: { display: false }
+          },
+          y: {
+            grid: { color: c.grid },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, stepSize: 1 },
+            beginAtZero: true, border: { display: false },
+            title: { display: true, text: 'Cumulative species', color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 } }
+          }
+        }
+      }
+    });
+  }
+
+  function renderOverlapMatrix() {
+    var obs = getFilteredObservations();
+    var speciesTimeFracs = {};
+    obs.forEach(function (o) {
+      var t = parseObsTimeFrac(o);
+      if (t === null || !o.species) return;
+      if (!speciesTimeFracs[o.species]) speciesTimeFracs[o.species] = [];
+      speciesTimeFracs[o.species].push(t);
+    });
+
+    var speciesNames = Object.keys(speciesTimeFracs)
+      .filter(function (sp) { return speciesTimeFracs[sp].length >= 10; })
+      .sort(function (a, b) { return speciesTimeFracs[b].length - speciesTimeFracs[a].length; })
+      .slice(0, 8);
+
+    var el = document.getElementById('overlap-matrix');
+    if (!el) return;
+
+    if (speciesNames.length < 2) {
+      var total = Object.keys(speciesTimeFracs).length;
+      el.innerHTML = '<p class="chart-subtitle" style="padding:8px 0">Need ≥2 species with ≥10 events each. ' +
+        'Currently ' + total + ' species in this period' +
+        (total > 0 ? ' (max n=' + Math.max.apply(null, Object.values(speciesTimeFracs).map(function (a) { return a.length; })) + ')' : '') + '.</p>';
+      return;
+    }
+
+    var matrix = [];
+    for (var i = 0; i < speciesNames.length; i++) {
+      matrix[i] = [];
+      for (var j = 0; j < speciesNames.length; j++) {
+        if (i === j) matrix[i][j] = 1.0;
+        else if (j < i) matrix[i][j] = matrix[j][i];
+        else matrix[i][j] = computeDelta4(speciesTimeFracs[speciesNames[i]], speciesTimeFracs[speciesNames[j]]);
+      }
+    }
+
+    function cellStyle(val, diag) {
+      if (diag) return 'background:var(--border-subtle);color:var(--text-muted)';
+      if (val === null) return 'background:transparent;color:var(--text-muted)';
+      if (val >= 0.75) return 'background:rgba(0,180,100,0.28);color:var(--text)';
+      if (val >= 0.50) return 'background:rgba(80,180,80,0.18);color:var(--text)';
+      if (val >= 0.25) return 'background:rgba(200,160,40,0.14);color:var(--text)';
+      return 'background:transparent;color:var(--text-muted)';
+    }
+
+    var html = '<div style="overflow-x:auto"><table class="overlap-table"><thead><tr><th></th>';
+    speciesNames.forEach(function (sp) {
+      html += '<th title="' + escapeHtml(sp) + '">' + escapeHtml(sp.length > 14 ? sp.slice(0, 12) + '…' : sp) + '</th>';
+    });
+    html += '</tr></thead><tbody>';
+    for (var i = 0; i < speciesNames.length; i++) {
+      html += '<tr><th>' + escapeHtml(speciesNames[i].length > 14 ? speciesNames[i].slice(0, 12) + '…' : speciesNames[i]) + ' <span class="overlap-n">(n=' + speciesTimeFracs[speciesNames[i]].length + ')</span></th>';
+      for (var j = 0; j < speciesNames.length; j++) {
+        var val = matrix[i][j];
+        html += '<td style="' + cellStyle(val, i === j) + '">' + (val !== null ? val.toFixed(2) : '—') + '</td>';
+      }
+      html += '</tr>';
+    }
+    html += '</tbody></table></div>';
+    html += '<div class="overlap-legend">' +
+      '<span class="overlap-leg high">≥0.75 High</span>' +
+      '<span class="overlap-leg mod">0.50–0.75 Moderate</span>' +
+      '<span class="overlap-leg low">0.25–0.50 Low</span>' +
+      '<span class="overlap-leg min">&lt;0.25 Minimal</span>' +
+      '</div>';
+    el.innerHTML = html;
   }
 
   function renderGallery() {
@@ -1768,6 +2238,13 @@
         if (reportCustomMonth) renderReports();
       });
     }
+
+    document.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'indep-threshold') {
+        indepThreshold = parseInt(e.target.value) || 0;
+        renderIndependentEventsSummary();
+      }
+    });
   }
 
   function buildReportHtml(obs, project, periodLabel, chartJsSrc) {

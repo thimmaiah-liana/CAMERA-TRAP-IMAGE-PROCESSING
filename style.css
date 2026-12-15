@@ -592,6 +592,212 @@ textarea { resize: vertical; }
 
 .chart-wrap { position: relative; }
 .chart-wrap-wide { height: 240px; }
+.chart-wrap-kde { height: 260px; }
+
+/* ===== Statistical Analytics ===== */
+
+.analytics-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 24px 0 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.analytics-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+}
+.analytics-badge {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--primary);
+    background: var(--primary-soft);
+    padding: 2px 8px;
+    border-radius: 20px;
+}
+
+/* Independent Events */
+.stats-controls-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+.indep-select-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.indep-label {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.indep-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.indep-summary > div:first-child {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+.indep-stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 90px;
+}
+.indep-num {
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.1;
+}
+.indep-lbl {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+.indep-arrow {
+    font-size: 20px;
+    color: var(--primary);
+    font-weight: 600;
+}
+.indep-reduction {
+    font-size: 12px;
+    color: var(--text-muted);
+    padding: 4px 10px;
+    background: var(--primary-soft);
+    border-radius: 20px;
+    align-self: center;
+}
+.indep-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-top: 8px;
+}
+.indep-table th, .indep-table td {
+    padding: 6px 10px;
+    text-align: left;
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text);
+}
+.indep-table th { color: var(--text-muted); font-weight: 600; font-size: 11px; }
+.indep-table tr:last-child td { border-bottom: none; }
+.indep-bar-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 80px;
+}
+.indep-bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--primary);
+    min-width: 2px;
+    max-width: 80px;
+}
+.indep-bar-wrap span { font-size: 11px; color: var(--text-muted); }
+
+/* Diel Classification */
+.diel-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.diel-badge {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 20px;
+    font-size: 11px;
+    border: 1px solid transparent;
+}
+.diel-sp { font-weight: 600; color: var(--text); }
+.diel-label { font-weight: 500; }
+.diel-pct { opacity: 0.7; }
+.diel-pct.low-n { opacity: 0.5; font-style: italic; }
+.diel-nocturnal  { background: rgba(80, 50, 160, 0.15); border-color: rgba(80, 50, 160, 0.3); }
+.diel-nocturnal .diel-label { color: #9b87d4; }
+.diel-diurnal    { background: rgba(255, 190, 50, 0.15); border-color: rgba(255, 190, 50, 0.3); }
+.diel-diurnal .diel-label { color: #e8a800; }
+.diel-crepuscular { background: rgba(255, 110, 50, 0.15); border-color: rgba(255, 110, 50, 0.3); }
+.diel-crepuscular .diel-label { color: #e06030; }
+.diel-cathemeral  { background: rgba(50, 170, 100, 0.12); border-color: rgba(50, 170, 100, 0.25); }
+.diel-cathemeral .diel-label { color: var(--primary); }
+.diel-unknown { background: var(--surface-raised); }
+
+/* Species Accumulation */
+.accum-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+}
+.accum-stats b { color: var(--text); }
+.accum-sep { color: var(--border); }
+.accum-note { font-style: italic; opacity: 0.7; }
+
+/* Temporal Overlap */
+.overlap-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+}
+.overlap-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    min-width: 320px;
+}
+.overlap-table th, .overlap-table td {
+    padding: 7px 10px;
+    text-align: center;
+    border: 1px solid var(--border-subtle);
+    white-space: nowrap;
+}
+.overlap-table th {
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--surface-raised);
+    font-size: 11px;
+}
+.overlap-table tbody th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--text);
+}
+.overlap-n { font-size: 10px; color: var(--text-muted); font-weight: 400; }
+.overlap-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+.overlap-leg {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    color: var(--text-muted);
+}
+.overlap-leg.high { background: rgba(0, 180, 100, 0.28); }
+.overlap-leg.mod  { background: rgba(80, 180, 80, 0.18); }
+.overlap-leg.low  { background: rgba(200, 160, 40, 0.14); }
+.overlap-leg.min  { background: var(--surface-raised); }
 
 /* ===== Gallery (improvement #7 — hover effects) ===== */
 
