@@ -2475,7 +2475,7 @@ input[type="time"].schedule-select {
     border-radius: 50%;
     border: 2.5px solid rgba(255,255,255,0.5);
     overflow: hidden;
-    background: #1B7A5A;
+    background: #6B3A1F;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2547,7 +2547,7 @@ input[type="time"].schedule-select {
     flex-shrink: 0;
     margin-left: 4px;
     border: 1.5px solid rgba(255,255,255,0.35);
-    background: rgba(255,255,255,0.15);
+    background: #6B3A1F;
     display: flex;
     align-items: center;
     justify-content: center;

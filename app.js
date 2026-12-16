@@ -19,10 +19,39 @@
 
   var charts = {};
 
-  // Pre-fetch Chart.js source so reports are self-contained (no CDN dependency)
-  var _chartJsSrcPromise = fetch('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js')
-    .then(function (r) { return r.text(); })
-    .catch(function () { return null; });
+  var CHART_JS_URLS = [
+    '/vendor/chart.umd.min.js',
+    'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js',
+    'https://unpkg.com/chart.js@4.4.7/dist/chart.umd.min.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js'
+  ];
+
+  // Chart.js source text, inlined into downloaded reports so they work offline.
+  // A failed fetch is not cached, so the next download retries.
+  var _chartJsSrcPromise = null;
+  function getChartJsSource() {
+    if (_chartJsSrcPromise) return _chartJsSrcPromise;
+    function tryUrl(idx) {
+      if (idx >= CHART_JS_URLS.length) return Promise.resolve(null);
+      return fetch(CHART_JS_URLS[idx])
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        })
+        .then(function (t) {
+          // Error pages can come back as 200; require something that is actually Chart.js
+          if (t.length < 50000 || t.indexOf('Chart') === -1) throw new Error('Invalid Chart.js body');
+          return t;
+        })
+        .catch(function () { return tryUrl(idx + 1); });
+    }
+    _chartJsSrcPromise = tryUrl(0).then(function (src) {
+      if (!src) _chartJsSrcPromise = null;
+      return src;
+    });
+    return _chartJsSrcPromise;
+  }
+  getChartJsSource();
   var tableSortCol = null;
   var tableSortAsc = true;
   var tableSearchQuery = '';
@@ -843,10 +872,7 @@
       document.head.appendChild(script);
     }
 
-    tryLoad([
-      'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js',
-      'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js'
-    ], 0);
+    tryLoad(CHART_JS_URLS, 0);
   }
 
   // ===== Reports =====
@@ -2347,10 +2373,209 @@
 
     var chartColors = ['#00E5A0','#4FC3F7','#FFB347','#FF6B9D','#B39DDB','#FF8A65','#F9E04B','#80DEEA'];
 
-    // Embed Chart.js inline if available, otherwise fall back to CDN
+    // ── Statistical analytics pre-computation (runs in app, results embedded as data) ─────────
+
+    // 1. Independent events (30-min threshold)
+    var indepObs30 = getIndependentEvents(obs, 30);
+    var iRaw = obs.length, iCount = indepObs30.length;
+    var spRawCnt = {}, spIndepCnt = {};
+    obs.forEach(function (o) { if (o.species) spRawCnt[o.species] = (spRawCnt[o.species] || 0) + 1; });
+    indepObs30.forEach(function (o) { if (o.species) spIndepCnt[o.species] = (spIndepCnt[o.species] || 0) + 1; });
+    var spForIndep = Object.keys(spRawCnt).sort(function (a, b) { return spRawCnt[b] - spRawCnt[a]; }).slice(0, 10);
+    var indepTableRows = '';
+    spForIndep.forEach(function (sp) {
+      var r = spRawCnt[sp], ie = spIndepCnt[sp] || 0, pct = r ? Math.round(ie / r * 100) : 0;
+      indepTableRows += '<tr><td>' + escapeHtml(sp) + '</td><td>' + r + '</td><td>' + ie + '</td>' +
+        '<td><div style="display:flex;align-items:center;gap:5px">' +
+        '<div style="width:' + pct + '%;height:7px;background:#1B7A5A;border-radius:4px;min-width:2px;max-width:100px;flex-shrink:0"></div>' +
+        '<span>' + pct + '%</span></div></td></tr>';
+    });
+
+    // 2. KDE per species (uses all obs for time fracs, consistent with in-app rendering)
+    var spFracs = {};
+    obs.forEach(function (o) {
+      var t = parseObsTimeFrac(o); if (t === null || !o.species) return;
+      if (!spFracs[o.species]) spFracs[o.species] = [];
+      spFracs[o.species].push(t);
+    });
+    var kdeSpp = Object.keys(spFracs)
+      .filter(function (sp) { return spFracs[sp].length >= 5; })
+      .sort(function (a, b) { return spFracs[b].length - spFracs[a].length; })
+      .slice(0, 6);
+    var DIEL_PAL = {
+      'diel-nocturnal': ['#6B46C1', '#EDE9FE'],
+      'diel-diurnal': ['#92400E', '#FEF3C7'],
+      'diel-crepuscular': ['#9A3412', '#FEE2E2'],
+      'diel-cathemeral': ['#166534', '#DCFCE7']
+    };
+    var kdeSeriesForReport = kdeSpp.map(function (sp, i) {
+      var fracs = spFracs[sp];
+      return {
+        label: sp + ' (n=' + fracs.length + ')',
+        data: computeKDE24(fracs, chooseKappa(fracs.length)),
+        borderColor: chartColors[i % chartColors.length],
+        backgroundColor: 'transparent',
+        borderWidth: 2.5, fill: false, tension: 0.5, pointRadius: 0, pointHoverRadius: 5
+      };
+    });
+    var dielBadgesHtml = '';
+    if (kdeSpp.length) {
+      dielBadgesHtml = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">';
+      kdeSpp.forEach(function (sp) {
+        var d = getDielClass(spFracs[sp]), n = spFracs[sp].length;
+        var pal = DIEL_PAL[d.css] || ['#555', '#f0f0f0'];
+        dielBadgesHtml += '<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:20px;font-size:12px;background:' + pal[1] + ';color:' + pal[0] + '">' +
+          '<b>' + escapeHtml(sp) + '</b>&ensp;' + escapeHtml(d.label) +
+          (n >= 10 ? '&ensp;<small>' + d.pct + '%</small>' : '&ensp;<small>(n=' + n + ')</small>') + '</span>';
+      });
+      dielBadgesHtml += '</div>';
+    }
+
+    // 3. Accumulation & Chao2 richness estimator
+    var aByDate = {};
+    obs.forEach(function (o) {
+      if (!o.date || !o.species) return;
+      if (!aByDate[o.date]) aByDate[o.date] = {};
+      aByDate[o.date][o.species] = true;
+    });
+    var aDates = Object.keys(aByDate).sort();
+    var aSeen = {}, aLabels = [], aPts = [];
+    aDates.forEach(function (d) {
+      Object.keys(aByDate[d]).forEach(function (sp) { aSeen[sp] = true; });
+      aLabels.push(d); aPts.push(Object.keys(aSeen).length);
+    });
+    var aS = aPts.length ? aPts[aPts.length - 1] : 0, aT = aDates.length;
+    var spDayC = {};
+    aDates.forEach(function (d) { Object.keys(aByDate[d]).forEach(function (sp) { spDayC[sp] = (spDayC[sp] || 0) + 1; }); });
+    var aQ1 = 0, aQ2 = 0;
+    Object.keys(spDayC).forEach(function (sp) { if (spDayC[sp] === 1) aQ1++; else if (spDayC[sp] === 2) aQ2++; });
+    var aChao2 = aQ2 > 0 ? Math.round(aS + ((aT - 1) / aT) * (aQ1 * aQ1) / (2 * aQ2)) :
+      (aQ1 > 0 ? Math.round(aS + ((aT - 1) / aT) * aQ1 * (aQ1 - 1) / 2) : aS);
+    var aCov = (aQ1 > 0 && (aQ1 + 2 * aQ2) > 0) ?
+      (1 - (aQ1 / aT) * ((aT - 1) * aQ1 / ((aT - 1) * aQ1 + 2 * aQ2))).toFixed(3) : '1.000';
+    var accumStatsStr = aS + ' species &middot; Chao2 ~' + aChao2 + ' &middot; Coverage Ĉ: ' + aCov +
+      (aQ1 > 0 ? ' &middot; <small style="color:#aaa">Q1=' + aQ1 + ', Q2=' + aQ2 + '</small>' : '');
+
+    // 4. Temporal overlap matrix (Δ̂4 — Ridout & Linkie 2009)
+    var ovSpp = Object.keys(spFracs)
+      .filter(function (sp) { return spFracs[sp].length >= 10; })
+      .sort(function (a, b) { return spFracs[b].length - spFracs[a].length; })
+      .slice(0, 8);
+    var ovHtml = '';
+    if (ovSpp.length < 2) {
+      var ovMaxN = 0;
+      Object.keys(spFracs).forEach(function (sp) { if (spFracs[sp].length > ovMaxN) ovMaxN = spFracs[sp].length; });
+      ovHtml = '<p style="font-size:13px;color:#888;padding:8px 0">Need ≥2 species with ≥10 observations each.' +
+        (Object.keys(spFracs).length > 0 ? ' Currently max n=' + ovMaxN + '. More data needed to enable this analysis.' : '') + '</p>';
+    } else {
+      var ovM = [], oi, oj;
+      for (oi = 0; oi < ovSpp.length; oi++) {
+        ovM[oi] = [];
+        for (oj = 0; oj < ovSpp.length; oj++) {
+          if (oi === oj) ovM[oi][oj] = 1.0;
+          else if (oj < oi) ovM[oi][oj] = ovM[oj][oi];
+          else ovM[oi][oj] = computeDelta4(spFracs[ovSpp[oi]], spFracs[ovSpp[oj]]);
+        }
+      }
+      var ovCS = function (v, d) {
+        if (d) return 'background:#f0f9f5;color:#999';
+        if (v === null) return 'color:#ccc';
+        if (v >= 0.75) return 'background:rgba(0,180,100,0.28);color:#065F46';
+        if (v >= 0.50) return 'background:rgba(80,180,80,0.18);color:#15803D';
+        if (v >= 0.25) return 'background:rgba(200,160,40,0.14);color:#92400E';
+        return 'color:#aaa';
+      };
+      ovHtml = '<div style="overflow-x:auto"><table style="width:auto;min-width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="background:#f0f9f5;padding:5px 8px"></th>';
+      ovSpp.forEach(function (sp) {
+        ovHtml += '<th style="background:#f0f9f5;padding:5px 8px;color:#1B7A5A;font-size:11px;white-space:nowrap" title="' + escapeHtml(sp) + '">' +
+          escapeHtml(sp.length > 14 ? sp.slice(0, 12) + '…' : sp) + '</th>';
+      });
+      ovHtml += '</tr></thead><tbody>';
+      for (oi = 0; oi < ovSpp.length; oi++) {
+        ovHtml += '<tr><th style="background:#f0f9f5;padding:5px 8px;text-align:left;color:#1B7A5A;font-size:11px;white-space:nowrap">' +
+          escapeHtml(ovSpp[oi].length > 14 ? ovSpp[oi].slice(0, 12) + '…' : ovSpp[oi]) +
+          ' <span style="font-weight:400;color:#999">(n=' + spFracs[ovSpp[oi]].length + ')</span></th>';
+        for (oj = 0; oj < ovSpp.length; oj++) {
+          var v = ovM[oi][oj];
+          ovHtml += '<td style="padding:5px 8px;text-align:center;' + ovCS(v, oi === oj) + '">' +
+            (v !== null ? v.toFixed(2) : '&mdash;') + '</td>';
+        }
+        ovHtml += '</tr>';
+      }
+      ovHtml += '</tbody></table></div>' +
+        '<div style="display:flex;gap:8px;font-size:11px;margin-top:8px;flex-wrap:wrap">' +
+        '<span style="padding:2px 8px;border-radius:4px;background:rgba(0,180,100,0.28);color:#065F46">≥0.75 High</span>' +
+        '<span style="padding:2px 8px;border-radius:4px;background:rgba(80,180,80,0.18);color:#15803D">0.50–0.75 Moderate</span>' +
+        '<span style="padding:2px 8px;border-radius:4px;background:rgba(200,160,40,0.14);color:#92400E">0.25–0.50 Low</span>' +
+        '<span style="color:#aaa">&lt;0.25 Minimal</span></div>';
+    }
+
+    // 5. Analytics HTML section (pre-computed server-side, no extra client JS needed except charts)
+    var analyticsHtml =
+      '<h2>Statistical Analytics</h2>' +
+      '<p style="font-size:12px;color:#888;margin:-10px 0 20px">Independent events filter (30 min) · von Mises KDE · Chao2 richness estimator · Δ̂4 pairwise temporal overlap (Ridout &amp; Linkie 2009)</p>' +
+      '<div class="chart-wrap" style="margin-bottom:20px">' +
+      '<h3>Independent Events <span style="font-weight:400;color:#888;font-size:12px">(30-min filter)</span></h3>' +
+      '<div style="display:flex;gap:24px;flex-wrap:wrap;padding:14px;background:#f0f9f5;border-radius:8px;margin-bottom:14px;align-items:center">' +
+      '<div style="text-align:center"><div style="font-size:28px;font-weight:700;color:#1B7A5A">' + iRaw + '</div><div style="font-size:13px;color:#555">Raw observations</div></div>' +
+      '<div style="font-size:22px;color:#ccc">→</div>' +
+      '<div style="text-align:center"><div style="font-size:28px;font-weight:700;color:#1B7A5A">' + iCount + '</div><div style="font-size:13px;color:#555">Independent events</div></div>' +
+      (iRaw > iCount ? '<div style="font-size:12px;color:#888">' + Math.round((1 - iCount / iRaw) * 100) + '% redundant detections removed</div>' : '') +
+      '</div>' +
+      (spForIndep.length > 1 ? '<div style="overflow-x:auto"><table><thead><tr><th>Species</th><th>All obs</th><th>Independent</th><th>Retained</th></tr></thead><tbody>' + indepTableRows + '</tbody></table></div>' : '') +
+      '</div>' +
+      '<div class="charts">' +
+      (kdeSeriesForReport.length ?
+        '<div class="chart-wrap chart-full"><h3>Diel Activity Patterns (von Mises KDE)</h3>' + dielBadgesHtml +
+        '<div style="height:220px;position:relative"><canvas id="c-kde"></canvas></div></div>' : '') +
+      (aDates.length >= 2 ?
+        '<div class="chart-wrap"><h3>Species Accumulation</h3>' +
+        '<p style="font-size:12px;color:#555;margin-bottom:8px">' + accumStatsStr + '</p>' +
+        '<div style="height:200px;position:relative"><canvas id="c-accum"></canvas></div></div>' : '') +
+      '<div class="chart-wrap' + (aDates.length >= 2 ? '' : ' chart-full') + '">' +
+      '<h3>Temporal Overlap (Δ̂4)</h3>' + ovHtml + '</div>' +
+      '</div>';
+
+    // 6. Analytics chart JS (runs client-side inside the report's else-Chart block)
+    var analyticsChartJs = '';
+    if (kdeSeriesForReport.length) {
+      analyticsChartJs +=
+        '(function(){var kc=document.getElementById("c-kde");if(!kc)return;' +
+        'var np={id:"ns",beforeDraw:function(c){var x=c.scales.x,y=c.scales.y;if(!x||!y)return;' +
+        'var ctx=c.ctx;ctx.save();ctx.fillStyle="rgba(0,0,0,0.1)";' +
+        'var x0=x.getPixelForValue(0),x6=x.getPixelForValue(6),x19=x.getPixelForValue(19);' +
+        'ctx.fillRect(x0,y.top,x6-x0,y.height);ctx.fillRect(x19,y.top,x.right-x19,y.height);ctx.restore();}};' +
+        'new Chart(kc,{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(kdeSeriesForReport) + '},' +
+        'options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},' +
+        'plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},' +
+        'tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.dataset.label+": "+ctx.parsed.y.toFixed(4);}}}},' +
+        'scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%2===0?this.getLabelForValue(i):""}},border:{display:false}},' +
+        'y:{grid:{color:"rgba(0,0,0,0.05)"},beginAtZero:true,border:{display:false},' +
+        'ticks:{callback:function(v){return v.toFixed(3)}},title:{display:true,text:"Detection density (KDE)"}}}},' +
+        'plugins:[np]});})();';
+    }
+    if (aDates.length >= 2) {
+      analyticsChartJs +=
+        '(function(){var ac=document.getElementById("c-accum");if(!ac)return;' +
+        'new Chart(ac,{type:"line",data:{labels:' + JSON.stringify(aLabels) + ',datasets:[{' +
+        'data:' + JSON.stringify(aPts) + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",' +
+        'borderWidth:2.5,fill:true,stepped:"before",pointRadius:' + (aPts.length > 30 ? 0 : 4) + ',pointHoverRadius:6}]},' +
+        'options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},' +
+        'plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.y+" species detected";}}}},' +
+        'scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:8},border:{display:false}},' +
+        'y:{grid:{color:"rgba(0,0,0,0.05)"},beginAtZero:true,border:{display:false},ticks:{stepSize:1},' +
+        'title:{display:true,text:"Cumulative species"}}}}});})();';
+    }
+
+    // Inline Chart.js when we have it; otherwise load from CDNs in turn (needs internet when opened)
     var chartScriptTag = chartJsSrc
-      ? '<script>' + chartJsSrc + '<\/script>'
-      : '<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js"><\/script>';
+      ? '<script>' + chartJsSrc.replace(/<\/script/gi, '<\\/script') + '<\/script>'
+      : CHART_JS_URLS.map(function (u, i) {
+          var tag = '<script src="' + u + '"><\\/script>';
+          return i === 0
+            ? '<script src="' + u + '"><\/script>'
+            : '<script>window.Chart||document.write(\'' + tag + '\')<\/script>';
+        }).join('');
 
     return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>SnapWild Report — ' + escapeHtml(project) + '</title>' +
@@ -2385,7 +2610,8 @@
       'tr:nth-child(even){background:#fafafa}tr:hover{background:#f0f9f5}' +
       '.footer{margin-top:40px;padding:20px;border-top:2px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
       '.pdf-btn{position:fixed;bottom:24px;right:24px;background:#1B7A5A;color:#fff;border:none;padding:12px 22px;border-radius:10px;cursor:pointer;font-size:14px;font-weight:600;z-index:1000;box-shadow:0 4px 12px rgba(27,122,90,0.4);transition:background 0.2s,transform 0.1s}.pdf-btn:hover{background:#145D44;transform:translateY(-1px)}.pdf-btn:active{transform:translateY(0)}' +
-      '@media print{.header{margin-bottom:16px;padding:20px}body{font-size:12px}.charts{grid-template-columns:1fr}.chart-wrap,.feat-card{break-inside:avoid}.pdf-btn{display:none}}' +
+      '.p-img{display:none;max-width:100%;height:auto}' +
+      '@media print{.header{margin-bottom:16px;padding:20px}body{font-size:12px}.charts{grid-template-columns:1fr}.chart-wrap,.feat-card{break-inside:avoid}.pdf-btn{display:none}canvas{display:none!important}.p-img{display:block!important;max-width:100%;height:auto}}' +
       '@media (max-width:640px){.kpis{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.featured{grid-template-columns:1fr}}' +
       '</style></head><body>' +
       '<button class="pdf-btn" onclick="window.print()">Save as PDF</button>' +
@@ -2410,12 +2636,14 @@
       '<div class="chart-wrap chart-full"><h3>Observation Timeline</h3><canvas id="c-timeline"></canvas></div>' +
       (spActNames.length ? '<div class="chart-wrap chart-full"><h3>Species Activity Timeframe</h3><canvas id="c-sp-activity"></canvas></div>' : '') +
       '</div>' +
+      analyticsHtml +
       speciesTableHtml +
       locTableHtml +
       '<h2>Observation Log</h2><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Time</th><th>Species</th><th>Count</th><th>Behavior</th><th>Location</th><th>Notes</th></tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
       '<div class="footer">Generated by SnapWild &middot; Camera Trap Data Management &middot; The Liana Trust</div>' +
       '</div>' +
       '<script>' +
+      'if(typeof Chart==="undefined"){document.querySelectorAll(".chart-wrap canvas").forEach(function(c){var p=document.createElement("p");p.style.cssText="padding:40px 12px;text-align:center;color:#888;font-size:13px";p.textContent="Chart unavailable: the charting library could not be loaded. Connect to the internet and reopen this file.";c.replaceWith(p);});}else{' +
       'Chart.defaults.animation.duration=800;Chart.defaults.animation.easing="easeOutQuart";' +
       'var cc=' + JSON.stringify(chartColors) + ';' +
       'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.x+" individuals";}}}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
@@ -2423,7 +2651,17 @@
       'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.y+" obs";},title:function(i){return "Hour: "+i[0].label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
       'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + ',pointHoverRadius:7,pointHoverBorderWidth:2}]},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].label},label:function(ctx){return ctx.parsed.y+" observations";}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
       (spActNames.length ? 'new Chart(document.getElementById("c-sp-activity"),{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(spActNames.map(function (sp, i) { return { label: sp, data: spActData[sp], borderColor: chartColors[i % chartColors.length], backgroundColor: 'transparent', borderWidth: 2.5, fill: false, tension: 0.3, pointRadius: 3, pointHoverRadius: 7, pointHoverBorderWidth: 2 }; })) + '},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].dataset.label},label:function(ctx){return ctx.parsed.y+" detections at "+ctx.label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false},title:{display:true,text:"Detections"}}}}});' : '') +
+      analyticsChartJs +
+      '}' +
+      'window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll(".chart-wrap canvas").forEach(function(c){try{var i=new Image();i.className="p-img";i.src=c.toDataURL();c.parentNode.insertBefore(i,c.nextSibling);}catch(e){}});},1500);});' +
       '<\/script></body></html>';
+  }
+
+  function validateReport(html) {
+    if (html.length < 50000) return 'Report unexpectedly small — data may be missing';
+    if (html.indexOf('resource not found') !== -1) return 'Chart library not properly inlined';
+    if (html.indexOf('new Chart(') === -1) return 'Chart initialization code missing';
+    return null;
   }
 
   function generateHTMLReport() {
@@ -2436,8 +2674,16 @@
     var suffix = reportPeriod === 'all' ? '' : '_' + periodLabel.replace(/\s+/g, '_');
     var filename = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + suffix + '.html';
 
-    _chartJsSrcPromise.then(function (chartJsSrc) {
+    var dlBtn = document.getElementById('download-report-btn');
+    var dlLabel = dlBtn ? dlBtn.innerHTML : '';
+    if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = 'Preparing report…'; }
+
+    getChartJsSource().then(function (chartJsSrc) {
+      if (dlBtn) { dlBtn.disabled = false; dlBtn.innerHTML = dlLabel; }
+      if (!chartJsSrc) toast('Chart library unavailable offline — charts in this report will need internet to display', 'error');
       var html = buildReportHtml(obs, state.currentProject, periodLabel, chartJsSrc);
+      var reportWarn = validateReport(html);
+      if (reportWarn) toast('⚠️ Report issue: ' + reportWarn, 'error');
       var blob = new Blob([html], { type: 'text/html' });
       var url = URL.createObjectURL(blob);
       var a = document.createElement('a');
@@ -3605,7 +3851,7 @@
       '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Generated by SnapWild &middot; Camera Trap Data Management</div></div>';
 
     // Build the interactive HTML report with inline Chart.js so it works offline
-    _chartJsSrcPromise.then(function (chartJsSrc) {
+    getChartJsSource().then(function (chartJsSrc) {
       var attachmentHtml = buildReportHtml(obs, state.currentProject, 'All Time', chartJsSrc);
       var attachmentName = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + '.html';
 
