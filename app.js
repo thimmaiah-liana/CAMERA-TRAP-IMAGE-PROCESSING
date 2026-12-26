@@ -12,6 +12,9 @@
     projects: [],
     observations: [],
     customFields: [],
+    deployments: [],
+    species: [],
+    rawRows: [],
     currentView: 'projects',
     loading: false,
     dataFetched: false
@@ -20,7 +23,7 @@
   var charts = {};
 
   var CHART_JS_URLS = [
-    '/vendor/chart.umd.min.js',
+    'vendor/chart.umd.min.js',
     'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js',
     'https://unpkg.com/chart.js@4.4.7/dist/chart.umd.min.js',
     'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.7/chart.umd.min.js'
@@ -61,6 +64,72 @@
   var emailList = [];
   var indepThreshold = 30; // minutes; 0 = disabled
 
+  // ===== Backend calls =====
+  var KEY_STORE = 'snapwild_key';
+  function teamKey() { try { return localStorage.getItem(KEY_STORE) || ''; } catch (e) { return ''; } }
+
+  // Every call is a POST so the passcode never appears in a web address.
+  function api(action, data) {
+    return fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(Object.assign({}, data, { action: action, key: teamKey() })) })
+      .then(function (res) {
+        return res.json().catch(function () { throw new Error('The server gave an unreadable answer (' + res.status + ')'); });
+      }, function () {
+        var e = new Error('No connection to the server');
+        e.offline = true;
+        throw e;
+      })
+      .then(function (r) {
+        if (r.status === 'success') return r;
+        var err = new Error(r.message || 'Unknown error');
+        err.code = r.code || '';
+        if (err.code === 'AUTH') showPasscode(teamKey() ? 'That passcode was not accepted.' : '');
+        if (err.code === 'SETUP') showPasscode(err.message);
+        if (!err.code && err.message === 'Unknown action') err.message = 'The backend is out of date. Paste the new version into Apps Script and deploy it.';
+        throw err;
+      });
+  }
+
+  function showPasscode(message) {
+    document.getElementById('passcode-error').textContent = message || '';
+    var modal = document.getElementById('passcode-modal');
+    if (!modal.hidden) return;
+    modal.hidden = false;
+    document.getElementById('passcode-input').focus();
+  }
+
+  function setupPasscode() {
+    document.getElementById('passcode-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var input = document.getElementById('passcode-input'), v = input.value.trim();
+      if (!v) return;
+      try { localStorage.setItem(KEY_STORE, v); } catch (err) { toast('This browser is blocking storage, so SnapWild cannot stay signed in', 'error'); }
+      input.value = '';
+      document.getElementById('passcode-modal').hidden = true;
+      loadProjects().then(queue.run);
+    });
+  }
+
+  // ===== Upload queue status =====
+  var queue = SnapImport.createQueue(api, showQueue);
+  var lastSaved = 0, queueCounts = { pending: 0, failed: [] };
+
+  function showQueue(c) {
+    queueCounts = c;
+    var el = document.getElementById('queue-status');
+    if (c.saved > lastSaved) { state.dataFetched = false; lastSaved = c.saved; }
+    el.hidden = !c.pending && !c.failed.length;
+    if (el.hidden) return;
+    el.innerHTML = (c.pending ? '<span>' + c.pending + ' waiting to upload' + (navigator.onLine ? '' : ' (offline)') + '</span>' : '') +
+      (c.failed.length ? '<span class="queue-failed" title="' + escapeHtml(c.failed[0].error) + '">' + c.failed.length + ' failed: ' + escapeHtml(c.failed[0].error) + '</span>' +
+        '<button type="button" class="btn-secondary btn-sm" id="queue-retry">Try again</button><button type="button" class="btn-ghost" id="queue-discard" title="Discard failed items">Discard</button>' : '');
+    if (c.failed.length) {
+      document.getElementById('queue-retry').onclick = queue.retry;
+      document.getElementById('queue-discard').onclick = function () {
+        if (confirm('Discard ' + c.failed.length + ' failed item(s)? Their tags will be lost. The files on your card are not touched.')) queue.remove(c.failed.map(function (i) { return i.id; }));
+      };
+    }
+  }
+
   // ===== Init =====
   document.addEventListener('DOMContentLoaded', init);
 
@@ -68,6 +137,8 @@
     state.scriptUrl = _ENDPOINT;
     try { state.currentProject = localStorage.getItem(PROJECT_KEY) || ''; } catch (e) {}
 
+    setupPasscode();
+    setupCameras();
     setupNavigation();
     setupForm();
     setupSettings();
@@ -85,9 +156,11 @@
 
     showView('projects');
     document.getElementById('project-grid').innerHTML = '<div class="loading-state"><div class="spinner"></div><p>Loading projects...</p></div>';
-    fetchProjects()
-      .catch(function () { toast('Could not connect to server', 'error'); })
-      .finally(function () { dismissSplash(); });
+    if (!teamKey()) showPasscode('');
+    queue.notify();
+    queue.run();
+    (teamKey() ? loadProjects() : Promise.resolve()).then(dismissSplash);
+    window.addEventListener('online', function () { if (teamKey() && !state.projects.length) loadProjects(); });
 
     // Dismiss after max 2.2s regardless
     setTimeout(dismissSplash, 2200);
@@ -154,18 +227,20 @@
     if (view === 'project-home') {
       document.getElementById('project-home-title').textContent = state.currentProject;
     }
-    if (view === 'reports') renderReports();
+    if (view === 'reports') { if (state.dataFetched || !state.currentProject) renderReports(); else reload(renderReports); }
+    if (view === 'cameras') { renderCameras(); if (!state.dataFetched) reload(renderCameras); }
     if (view === 'gallery') renderGalleryView();
   }
 
   // ===== Project Picker =====
   function setupProjectPicker() {
     document.getElementById('switch-project-btn').addEventListener('click', function () {
-      if (!confirm('Switch project? Any unsaved review progress will be lost.')) return;
+      if (review && review.started && !confirm('Leave this card? Tags already saved are safe. Untagged files will appear again next time.')) return;
+      review = null;
+      showReviewStep('pick');
       state.currentProject = '';
       try { localStorage.removeItem(PROJECT_KEY); } catch (e) {}
-      state.observations = [];
-      state.dataFetched = false;
+      clearProjectData();
       cleanupReviewBlobs();
       fetchProjects()
         .then(function () { showView('projects'); })
@@ -182,13 +257,8 @@
       btn.disabled = true;
       btn.textContent = 'Creating...';
 
-      fetch(state.scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'createProject', name: name })
-      })
-        .then(function (res) { return res.json(); })
-        .then(function (result) {
-          if (result.status === 'error') throw new Error(result.message);
+      api('createProject', { name: name })
+        .then(function () {
           toast('Project "' + name + '" created', 'success');
           input.value = '';
           document.getElementById('new-project-row').hidden = true;
@@ -253,7 +323,9 @@
 
   function updateLocationDatalist() {
     var locs = loadLocations();
-    var names = Object.keys(locs);
+    state.deployments.forEach(function (d) { locs[d.station] = true; });
+    state.observations.forEach(function (o) { if (o.locationName) locs[o.locationName] = true; });
+    var names = Object.keys(locs).sort();
     ['location-list', 'location-list-gps', 'review-location-list'].forEach(function (id) {
       var dl = document.getElementById(id);
       if (dl) dl.innerHTML = names.map(function (n) { return '<option value="' + escapeHtml(n) + '">'; }).join('');
@@ -273,6 +345,8 @@
 
   function lookupLocationGps(name) {
     if (!name) return null;
+    var d = state.deployments.filter(function (x) { return x.station.toLowerCase() === name.toLowerCase() && x.latitude !== ''; })[0];
+    if (d) return { lat: d.latitude, lng: d.longitude };
     var locs = loadLocations();
     return locs[name] || null;
   }
@@ -370,13 +444,8 @@
       var btn = document.getElementById('add-field-btn');
       btn.disabled = true;
 
-      fetch(state.scriptUrl, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'addField', project: state.currentProject, fieldName: name })
-      })
-        .then(function (res) { return res.json(); })
-        .then(function (result) {
-          if (result.status === 'error') throw new Error(result.message);
+      api('addField', { project: state.currentProject, fieldName: name })
+        .then(function () {
           toast('Field "' + name + '" added', 'success');
           input.value = '';
           state.customFields.push(name);
@@ -413,13 +482,8 @@
         var fieldName = btn.getAttribute('data-field');
         if (!confirm('Remove field "' + fieldName + '"? This will delete the column and its data from the sheet.')) return;
         btn.disabled = true;
-        fetch(state.scriptUrl, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'removeField', project: state.currentProject, fieldName: fieldName })
-        })
-          .then(function (res) { return res.json(); })
-          .then(function (result) {
-            if (result.status === 'error') throw new Error(result.message);
+        api('removeField', { project: state.currentProject, fieldName: fieldName })
+          .then(function () {
             toast('Field removed', 'success');
             state.customFields = state.customFields.filter(function (f) { return f !== fieldName; });
             renderFieldsList();
@@ -460,9 +524,7 @@
   function selectProject(name) {
     state.currentProject = name;
     try { localStorage.setItem(PROJECT_KEY, name); } catch (e) {}
-    state.observations = [];
-    state.customFields = [];
-    state.dataFetched = false;
+    clearProjectData();
     showView('project-home');
     fetchData().then(function () {
       renderCustomFieldInputs();
@@ -485,7 +547,7 @@
         '<div class="project-card-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>' +
         '<div class="project-card-body">' +
           '<div class="project-card-name">' + escapeHtml(p.name) + '</div>' +
-          '<div class="project-card-meta"><span class="project-card-entries">' + p.entries + '</span> observation' + (p.entries !== 1 ? 's' : '') + '</div>' +
+          '<div class="project-card-meta"><span class="project-card-entries">' + p.entries + '</span> record' + (p.entries !== 1 ? 's' : '') + '</div>' +
         '</div>' +
       '</button>';
     }).join('');
@@ -561,8 +623,9 @@
     var locationName = gpsActive ? '' : document.getElementById('obs-location-name').value.trim();
     var savedGps = !gpsActive ? lookupLocationGps(locationName) : null;
     var data = {
-      action: 'add',
-      project: state.currentProject,
+      recordId: crypto.randomUUID(),
+      cls: 'animal',
+      timeSource: 'entered by hand',
       date: document.getElementById('obs-date').value,
       time: document.getElementById('obs-time').value,
       species: document.getElementById('obs-species').value.trim(),
@@ -588,7 +651,7 @@
       return;
     }
 
-    if (gpsActive && data.latitude) {
+    if (gpsActive && (data.latitude || data.longitude)) {
       var lat = parseFloat(data.latitude);
       var lng = parseFloat(data.longitude);
       if (isNaN(lat) || lat < -90 || lat > 90) {
@@ -607,8 +670,8 @@
     btn.querySelector('.btn-loading').hidden = false;
 
     addEntry(data)
-      .then(function () {
-        toast('Observation added successfully', 'success');
+      .then(function (saved) {
+        toast(saved.queued ? 'No connection. Saved on this device and will upload later.' : 'Observation added successfully', saved.queued ? undefined : 'success');
         var form = document.getElementById('entry-form');
         form.classList.add('form-success');
         setTimeout(function () { form.classList.remove('form-success'); }, 700);
@@ -629,8 +692,7 @@
         document.querySelectorAll('[data-custom-field]').forEach(function (input) { input.value = ''; });
         setDefaultDateTime();
         document.getElementById('obs-species').focus();
-        state.dataFetched = false;
-        return fetchData();
+        if (!saved.queued) reload(function () {});
       })
       .catch(function (err) {
         toast('Failed to save: ' + err.message, 'error');
@@ -664,123 +726,87 @@
   }
 
   // ===== API =====
-  function fetchProjects() {
-    if (!state.scriptUrl) return Promise.resolve();
+  function loadProjects() {
+    return fetchProjects().catch(function (err) {
+      var grid = document.getElementById('project-grid');
+      grid.innerHTML = '<div class="empty-state"><p>' + escapeHtml(err.message) + '</p><button type="button" class="btn-secondary">Try again</button></div>';
+      grid.querySelector('button').onclick = function () { loadProjects().then(queue.run); };
+    });
+  }
 
-    return fetch(state.scriptUrl + '?action=projects')
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'success') {
-          state.projects = result.projects || [];
-          if (state.currentView === 'projects') renderProjectGrid();
-        } else {
-          throw new Error(result.message || 'Unknown error');
-        }
-      });
+  function fetchProjects() {
+    return api('projects').then(function (r) {
+      state.projects = r.projects;
+      if (state.currentView === 'projects') renderProjectGrid();
+    });
+  }
+
+  function clearProjectData() {
+    state.rawRows = [];
+    state.observations = [];
+    state.customFields = [];
+    state.deployments = [];
+    state.dataFetched = false;
+  }
+
+  function reload(then) {
+    fetchData().then(then).catch(function (err) { toast('Failed to load data: ' + err.message, 'error'); });
   }
 
   function fetchData() {
-    if (!state.scriptUrl || !state.currentProject) return Promise.resolve();
-
+    var project = state.currentProject;
+    if (!project) return Promise.resolve();
     state.loading = true;
     if (state.currentView === 'reports') renderReports();
-
-    return fetch(state.scriptUrl + '?action=read&project=' + encodeURIComponent(state.currentProject))
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'success') {
-          state.customFields = result.customFields || [];
-          state.observations = (result.data || []).map(normalizeRow);
-          state.dataFetched = true;
-          updateRecentEntries();
-          updateSpeciesDatalist();
-          if (state.currentView === 'reports') renderReports();
-        } else {
-          throw new Error(result.message || 'Unknown error');
-        }
-      })
-      .finally(function () { state.loading = false; });
-  }
-
-  function addEntry(data) {
-    return fetch(state.scriptUrl, {
-      method: 'POST',
-      body: JSON.stringify(data)
-    })
-      .then(function (res) {
-        return res.json().catch(function () { return { status: 'success' }; });
-      })
-      .then(function (result) {
-        if (result.status === 'error') throw new Error(result.message);
-        return result;
-      });
-  }
-
-  function deleteObservation(idx) {
-    fetch(state.scriptUrl, {
-      method: 'POST',
-      body: JSON.stringify({
-        action: 'deleteEntry',
-        project: state.currentProject,
-        rowIndex: idx
-      })
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'error') throw new Error(result.message);
-        toast('Observation deleted', 'success');
-        state.observations.splice(idx, 1);
-        updateRecentEntries();
-        if (state.currentView === 'reports') renderReports();
-        renderDataTable();
-      })
-      .catch(function (err) { toast('Delete failed: ' + err.message, 'error'); });
-  }
-
-  function normalizeRow(row) {
-    var dateVal = row['Date'] || '';
-    var timeVal = row['Time'] || '';
-
-    if (dateVal && typeof dateVal === 'string' && dateVal.indexOf('T') > -1) {
-      var d = new Date(dateVal);
-      if (!isNaN(d)) {
-        dateVal = d.getFullYear() + '-' +
-          String(d.getMonth() + 1).padStart(2, '0') + '-' +
-          String(d.getDate()).padStart(2, '0');
-      }
-    }
-
-    if (timeVal && typeof timeVal === 'string' && timeVal.indexOf('T') > -1) {
-      var t = new Date(timeVal);
-      if (!isNaN(t)) {
-        timeVal = String(t.getHours()).padStart(2, '0') + ':' +
-          String(t.getMinutes()).padStart(2, '0');
-      }
-    }
-
-    var normalized = {
-      date: dateVal,
-      time: timeVal,
-      species: (row['Species'] || '').toString().trim(),
-      count: parseInt(row['Count']) || 1,
-      behavior: (row['Behavior'] || '').toString().trim(),
-      feedingOn: (row['Feeding On'] || '').toString().trim(),
-      latitude: (row['Latitude'] || '').toString().trim(),
-      longitude: (row['Longitude'] || '').toString().trim(),
-      locationName: (row['Location Name'] || '').toString().trim(),
-      mediaLink: (row['Media Link'] || '').toString().trim(),
-      notes: (row['Notes'] || '').toString().trim(),
-      timestamp: row['Timestamp'] || '',
-      featured: (row['Featured'] || '').toString().trim().toLowerCase() === 'yes',
-      custom: {}
-    };
-
-    state.customFields.forEach(function (f) {
-      normalized.custom[f] = (row[f] || '').toString().trim();
+    return api('read', { project: project }).then(function (r) {
+      if (state.currentProject !== project) return;
+      state.customFields = r.customFields;
+      state.deployments = r.deployments;
+      state.species = r.species;
+      state.rawRows = r.data;
+      state.loading = false;
+      state.dataFetched = true;
+      rebuildRows();
+      updateRecentEntries();
+      updateSpeciesDatalist();
+      updateLocationDatalist();
+      renderCustomFieldInputs();
+      if (state.currentView === 'reports') renderReports();
+    }).finally(function () {
+      if (state.currentProject === project) state.loading = false;
     });
-
-    return normalized;
   }
+
+  function rebuildRows() {
+    var rows = state.rawRows.map(function (r) { return SnapStats.normalizeRow(r, state.customFields); });
+    SnapStats.canonicalizeSpecies(rows, state.species);
+    state.observations = SnapStats.linkDeployments(rows, state.deployments);
+  }
+
+  // Kept on this device and retried when there is no connection.
+  function addEntry(entry) {
+    return api('addEntries', { project: state.currentProject, entries: [entry] }).catch(function (err) {
+      if (!err.offline) throw err;
+      return queue.add([{ project: state.currentProject, entry: entry }]).then(function () { return { queued: true }; });
+    });
+  }
+
+  function deleteObservation(obs) {
+    api('deleteEntry', { project: state.currentProject, recordId: obs.id }).then(function () {
+      state.rawRows = state.rawRows.filter(function (r) { return r['Record ID'] !== obs.id; });
+      rebuildRows();
+      updateRecentEntries();
+      if (state.currentView === 'reports') renderReports();
+      toast('Observation deleted', 'success');
+    }).catch(function (err) { toast('Delete failed: ' + err.message, 'error'); });
+  }
+
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function animalRows() { return state.observations.filter(function (o) { return o.cls === 'animal'; }); }
 
   // ===== Recent Entries =====
   function updateRecentEntries() {
@@ -795,12 +821,9 @@
 
     if (countEl) countEl.textContent = state.observations.length + ' total';
 
-    var recent = state.observations.slice().reverse().slice(0, 15);
+    var recent = animalRows().reverse().slice(0, 15);
     var html = recent.map(function (obs) {
-      var thumb = getThumbnailUrl(obs.mediaLink);
-      var thumbHtml = thumb
-        ? '<img class="entry-thumb" src="' + escapeHtml(thumb) + '" alt="" onerror="this.style.display=\'none\'">'
-        : '';
+      var thumbHtml = thumbImg(obs.mediaLink, 'entry-thumb', obs.species);
       var behaviorText = obs.behavior || '';
       if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorText += ' on ' + obs.feedingOn;
       var locText = obs.locationName || (obs.latitude && obs.longitude ? obs.latitude + ', ' + obs.longitude : '');
@@ -820,28 +843,24 @@
     }).join('');
 
     container.innerHTML = html;
+    watchThumbs(container);
     staggerAnimate(container.querySelectorAll('.entry-card'));
   }
 
   function updateSpeciesDatalist() {
     var speciesSet = {};
     var feedingSet = {};
-    var locationSet = {};
     state.observations.forEach(function (obs) {
-      if (obs.species) speciesSet[obs.species] = true;
+      if (obs.cls === 'animal' && obs.species) speciesSet[obs.species] = true;
       if (obs.feedingOn) feedingSet[obs.feedingOn] = true;
-      if (obs.locationName) locationSet[obs.locationName] = true;
     });
+    state.species.forEach(function (s) { speciesSet[s.common] = true; });
     var list = document.getElementById('species-list');
     list.innerHTML = Object.keys(speciesSet).sort().map(function (s) {
       return '<option value="' + escapeHtml(s) + '">';
     }).join('');
     var feedList = document.getElementById('feeding-list');
     feedList.innerHTML = Object.keys(feedingSet).sort().map(function (s) {
-      return '<option value="' + escapeHtml(s) + '">';
-    }).join('');
-    var locList = document.getElementById('location-list');
-    locList.innerHTML = Object.keys(locationSet).sort().map(function (s) {
       return '<option value="' + escapeHtml(s) + '">';
     }).join('');
   }
@@ -882,6 +901,7 @@
     var contentEl = document.getElementById('reports-content');
 
     if (state.loading) {
+      loadingEl.style.display = '';
       loadingEl.hidden = false;
       emptyEl.hidden = true;
       contentEl.hidden = true;
@@ -891,7 +911,7 @@
     loadingEl.hidden = true;
     loadingEl.style.display = 'none';
 
-    if (!state.observations.length) {
+    if (!animalRows().length) {
       emptyEl.hidden = false;
       contentEl.hidden = true;
       return;
@@ -901,18 +921,16 @@
     contentEl.hidden = false;
 
     renderKPIs();
-    renderIndependentEventsSummary();
     renderFeaturedMedia();
     renderDataTable();
     renderGallery();
     loadChartJs(function () {
+      if (state.currentView !== 'reports' || !state.observations.length) return;
       renderSpeciesChart();
       renderActivityChart();
       renderTimelineChart();
       renderSpeciesActivityChart();
-      renderKDEActivityChart();
-      renderAccumulationChart();
-      renderOverlapMatrix();
+      renderAnalysis();
     });
   }
 
@@ -931,6 +949,7 @@
 
     var uniqueSpecies = Object.keys(speciesSet).length;
     var surveyDays = Object.keys(dateSet).length;
+    var cameraDays = currentAnalysis().effort.cameraDays;
 
     var dates = Object.keys(dateSet).sort();
     var dateRange = dates.length
@@ -942,7 +961,7 @@
       kpiCard('Observations', totalObs, ''),
       kpiCard('Species', uniqueSpecies, ''),
       kpiCard('Individuals', totalIndiv, ''),
-      kpiCard('Survey Days', surveyDays, dateRange)
+      cameraDays ? kpiCard('Camera-days', cameraDays, dateRange) : kpiCard('Days with detections', surveyDays, dateRange)
     ].join('');
     staggerAnimate(grid.querySelectorAll('.kpi-card'));
   }
@@ -1000,6 +1019,7 @@
     var c = getChartColors();
 
     if (charts.species) charts.species.destroy();
+    document.getElementById('chart-species').parentElement.style.height = Math.max(200, labels.length * 32 + 40) + 'px';
 
     charts.species = new Chart(document.getElementById('chart-species'), {
       type: 'bar',
@@ -1042,15 +1062,12 @@
           },
           y: {
             grid: { display: false },
-            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 12 } },
+            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 12 }, autoSkip: false },
             border: { display: false }
           }
         }
       }
     });
-
-    var canvas = document.getElementById('chart-species');
-    canvas.parentElement.style.height = Math.max(200, labels.length * 32 + 40) + 'px';
   }
 
   function renderActivityChart() {
@@ -1218,8 +1235,6 @@
     });
 
     var speciesNames = Object.keys(speciesHours);
-    if (!speciesNames.length) return;
-
     speciesNames.sort(function (a, b) {
       var sa = speciesHours[a].reduce(function (s, v) { return s + v; }, 0);
       var sb = speciesHours[b].reduce(function (s, v) { return s + v; }, 0);
@@ -1312,469 +1327,27 @@
     document.getElementById('chart-species-activity').parentElement.style.height = '300px';
   }
 
-  // ===== Statistical Analytics =====
+  // ===== Statistical analysis =====
+  var analysisCache = {};
+  var sectionCharts = [];
 
-  function parseObsTimeFrac(o) {
-    if (!o.time) return null;
-    var parts = o.time.split(':');
-    var h = parseInt(parts[0]);
-    var m = parseInt(parts[1] || '0');
-    if (isNaN(h) || isNaN(m)) return null;
-    return (h * 60 + m) / 1440;
+  function currentAnalysis() {
+    var p = getPeriod();
+    var k = [p.from, p.to, indepThreshold].join('|');
+    if (analysisCache.rows !== state.observations || analysisCache.key !== k) {
+      analysisCache = { rows: state.observations, key: k, value: SnapStats.analyse(getPeriodRows(), state.deployments, { threshold: indepThreshold, from: p.from, to: p.to, today: today() }) };
+    }
+    return analysisCache.value;
   }
 
-  function parseObsMs(o) {
-    if (!o.date) return null;
-    var t = o.time || '00:00';
-    var ts = new Date(o.date + 'T' + t + ':00').getTime();
-    return isNaN(ts) ? null : ts;
-  }
-
-  function getIndependentEvents(obs, thresholdMin) {
-    if (!thresholdMin || thresholdMin <= 0) return obs.slice();
-    var byKey = {};
-    obs.forEach(function (o) {
-      var loc = (o.locationName || (o.latitude + '|' + o.longitude) || '').trim();
-      var key = (o.species || '') + '|||' + loc;
-      if (!byKey[key]) byKey[key] = [];
-      byKey[key].push(o);
-    });
-    var result = [];
-    Object.keys(byKey).forEach(function (key) {
-      var group = byKey[key].slice().sort(function (a, b) {
-        var ta = parseObsMs(a), tb = parseObsMs(b);
-        if (ta === null) return 1;
-        if (tb === null) return -1;
-        return ta - tb;
-      });
-      var lastMs = -Infinity;
-      group.forEach(function (o) {
-        var t = parseObsMs(o);
-        var diff = (t !== null && lastMs !== -Infinity) ? (t - lastMs) / 60000 : Infinity;
-        if (diff >= thresholdMin) {
-          result.push(o);
-          if (t !== null) lastMs = t;
-        }
-      });
-    });
-    return result;
-  }
-
-  function besselI0(kappa) {
-    var sum = 1, term = 1;
-    for (var k = 1; k <= 20; k++) {
-      term *= (kappa * kappa) / (4 * k * k);
-      sum += term;
-      if (term < 1e-12) break;
-    }
-    return sum;
-  }
-
-  function vonMisesKDEAt(timeFracs, kappa, evalFrac) {
-    var n = timeFracs.length;
-    if (!n) return 0;
-    var theta = evalFrac * 2 * Math.PI;
-    var I0 = besselI0(kappa);
-    var sum = 0;
-    for (var j = 0; j < n; j++) sum += Math.exp(kappa * Math.cos(theta - timeFracs[j] * 2 * Math.PI));
-    return sum / (n * 2 * Math.PI * I0);
-  }
-
-  function computeKDE24(timeFracs, kappa) {
-    var result = [];
-    for (var h = 0; h < 24; h++) result.push(vonMisesKDEAt(timeFracs, kappa, h / 24));
-    return result;
-  }
-
-  function chooseKappa(n) {
-    if (n < 15) return 1.5;
-    if (n < 30) return 2.5;
-    if (n < 60) return 3.5;
-    return 4.5;
-  }
-
-  function getDielClass(timeFracs) {
-    if (!timeFracs.length) return { label: '—', css: 'diel-unknown', pct: 0 };
-    var night = 0, day = 0;
-    timeFracs.forEach(function (t) {
-      // Night: 19:00-06:00 (frac 0.792-1 and 0-0.25); Day: 07:00-18:00 (frac 0.292-0.75)
-      if (t >= 0.792 || t < 0.25) night++;
-      else if (t >= 0.292 && t < 0.75) day++;
-    });
-    var n = timeFracs.length;
-    var pNight = night / n, pDay = day / n, pTwi = 1 - pNight - pDay;
-    if (pNight >= 0.60) return { label: 'Nocturnal', css: 'diel-nocturnal', pct: Math.round(pNight * 100) };
-    if (pDay >= 0.60) return { label: 'Diurnal', css: 'diel-diurnal', pct: Math.round(pDay * 100) };
-    if (pTwi >= 0.35) return { label: 'Crepuscular', css: 'diel-crepuscular', pct: Math.round(pTwi * 100) };
-    return { label: 'Cathemeral', css: 'diel-cathemeral', pct: 100 };
-  }
-
-  function sampleEvenly(arr, maxN) {
-    if (arr.length <= maxN) return arr;
-    var result = [], step = arr.length / maxN;
-    for (var i = 0; i < maxN; i++) result.push(arr[Math.floor(i * step)]);
-    return result;
-  }
-
-  function computeDelta4(timeFracsA, timeFracsB) {
-    var nA = timeFracsA.length, nB = timeFracsB.length;
-    if (nA < 10 || nB < 10) return null;
-    // Sample to max 150 for performance; keep actual n for bandwidth
-    var sA = sampleEvenly(timeFracsA, 150), sB = sampleEvenly(timeFracsB, 150);
-    var kappaA = chooseKappa(nA), kappaB = chooseKappa(nB);
-    var I0A = besselI0(kappaA), I0B = besselI0(kappaB);
-    var angA = sA.map(function (t) { return t * 2 * Math.PI; });
-    var angB = sB.map(function (t) { return t * 2 * Math.PI; });
-
-    function evalKDE(angles, kappa, I0, theta) {
-      var s = 0;
-      for (var i = 0; i < angles.length; i++) s += Math.exp(kappa * Math.cos(theta - angles[i]));
-      return s / (angles.length * 2 * Math.PI * I0);
-    }
-
-    var sum1 = 0;
-    for (var i = 0; i < angA.length; i++) {
-      var fA = evalKDE(angA, kappaA, I0A, angA[i]);
-      var gB = evalKDE(angB, kappaB, I0B, angA[i]);
-      sum1 += fA > 1e-15 ? Math.min(1, gB / fA) : 0;
-    }
-    var sum2 = 0;
-    for (var i = 0; i < angB.length; i++) {
-      var fA2 = evalKDE(angA, kappaA, I0A, angB[i]);
-      var gB2 = evalKDE(angB, kappaB, I0B, angB[i]);
-      sum2 += gB2 > 1e-15 ? Math.min(1, fA2 / gB2) : 0;
-    }
-    return Math.min(1, (sum1 / angA.length + sum2 / angB.length) / 2);
-  }
-
-  function renderIndependentEventsSummary() {
-    var obs = getFilteredObservations();
-    var el = document.getElementById('indep-events-summary');
-    if (!el || !obs.length) return;
-    var threshold = indepThreshold;
-    if (!threshold) {
-      el.innerHTML = '<p class="chart-subtitle" style="padding:8px 0">Filter off — all ' + obs.length + ' observations used in the charts above.</p>';
-      return;
-    }
-    var indepObs = getIndependentEvents(obs, threshold);
-    var pct = Math.round((1 - indepObs.length / obs.length) * 100);
-
-    var speciesCounts = {}, speciesIndep = {};
-    obs.forEach(function (o) { if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + 1; });
-    indepObs.forEach(function (o) { if (o.species) speciesIndep[o.species] = (speciesIndep[o.species] || 0) + 1; });
-
-    var html = '<div class="indep-summary">' +
-      '<div class="indep-stat"><span class="indep-num">' + obs.length + '</span><span class="indep-lbl">Total observations</span></div>' +
-      '<div class="indep-arrow">→</div>' +
-      '<div class="indep-stat"><span class="indep-num">' + indepObs.length + '</span><span class="indep-lbl">Independent events</span></div>' +
-      '<div class="indep-reduction"><b>' + pct + '%</b> redundant detections filtered at ' + threshold + '-min threshold</div>' +
-      '</div>';
-
-    var top = Object.keys(speciesCounts).sort(function (a, b) { return speciesCounts[b] - speciesCounts[a]; }).slice(0, 10);
-    if (top.length > 1) {
-      html += '<div style="overflow-x:auto"><table class="indep-table"><thead><tr><th>Species</th><th>All obs</th><th>Independent</th><th>Retained %</th></tr></thead><tbody>';
-      top.forEach(function (sp) {
-        var total = speciesCounts[sp], indep = speciesIndep[sp] || 0;
-        var keep = total ? Math.round((indep / total) * 100) : 0;
-        html += '<tr><td>' + escapeHtml(sp) + '</td><td>' + total + '</td><td>' + indep + '</td>' +
-          '<td><div class="indep-bar-wrap"><div class="indep-bar" style="width:' + keep + '%"></div><span>' + keep + '%</span></div></td></tr>';
-      });
-      html += '</tbody></table></div>';
-    }
-    el.innerHTML = html;
-  }
-
-  function renderKDEActivityChart() {
-    var obs = getFilteredObservations();
-    var speciesTimeFracs = {};
-    obs.forEach(function (o) {
-      var t = parseObsTimeFrac(o);
-      if (t === null || !o.species) return;
-      if (!speciesTimeFracs[o.species]) speciesTimeFracs[o.species] = [];
-      speciesTimeFracs[o.species].push(t);
-    });
-
-    var speciesNames = Object.keys(speciesTimeFracs)
-      .filter(function (sp) { return speciesTimeFracs[sp].length >= 5; })
-      .sort(function (a, b) { return speciesTimeFracs[b].length - speciesTimeFracs[a].length; })
-      .slice(0, 6);
-
-    var dielEl = document.getElementById('diel-classification');
-    if (dielEl) {
-      if (speciesNames.length) {
-        var badges = speciesNames.map(function (sp) {
-          var d = getDielClass(speciesTimeFracs[sp]);
-          var n = speciesTimeFracs[sp].length;
-          return '<span class="diel-badge ' + d.css + '">' +
-            '<span class="diel-sp">' + escapeHtml(sp) + '</span>' +
-            '<span class="diel-label">' + d.label + '</span>' +
-            (n >= 10 ? '<span class="diel-pct">' + d.pct + '%</span>' : '<span class="diel-pct low-n">n=' + n + '</span>') +
-            '</span>';
-        }).join('');
-        dielEl.innerHTML = '<div class="diel-row">' + badges + '</div>';
-      } else {
-        dielEl.innerHTML = '';
-      }
-    }
-
-    var canvas = document.getElementById('chart-kde-activity');
-    if (!speciesNames.length) {
-      if (canvas) canvas.closest('.chart-wrap').innerHTML = '<p class="chart-subtitle" style="padding:16px 0">Need ≥5 events per species for activity curves.</p>';
-      return;
-    }
-
-    var labels = [];
-    for (var h = 0; h < 24; h++) labels.push(String(h).padStart(2, '0') + ':00');
-
-    var spColors = ['#00E5A0', '#4FC3F7', '#FFB347', '#FF6B9D', '#B39DDB', '#FF8A65'];
-    var c = getChartColors();
-
-    var datasets = speciesNames.map(function (sp, i) {
-      var fracs = speciesTimeFracs[sp];
-      var kde = computeKDE24(fracs, chooseKappa(fracs.length));
-      var col = spColors[i % spColors.length];
-      return {
-        label: sp + ' (n=' + fracs.length + ')',
-        data: kde,
-        borderColor: col,
-        backgroundColor: col + '12',
-        borderWidth: 2.5,
-        fill: false,
-        tension: 0.5,
-        pointRadius: 0,
-        pointHoverRadius: 5
-      };
-    });
-
-    var nightShadePlugin = {
-      id: 'nightShadeKDE',
-      beforeDraw: function (chart) {
-        var xScale = chart.scales.x, yScale = chart.scales.y;
-        if (!xScale || !yScale) return;
-        var ctx = chart.ctx;
-        ctx.save();
-        ctx.fillStyle = 'rgba(10, 20, 15, 0.20)';
-        // Before 06:00 (index 0–5)
-        ctx.fillRect(xScale.getPixelForValue(0), yScale.top,
-          xScale.getPixelForValue(6) - xScale.getPixelForValue(0), yScale.height);
-        // After 19:00 (index 19–23) - extend to right edge
-        ctx.fillRect(xScale.getPixelForValue(19), yScale.top,
-          xScale.right - xScale.getPixelForValue(19), yScale.height);
-        ctx.restore();
-      }
-    };
-
-    if (charts.kdeActivity) charts.kdeActivity.destroy();
-    if (canvas) canvas.closest('.chart-wrap').style.height = '260px';
-
-    charts.kdeActivity = new Chart(canvas, {
-      type: 'line',
-      data: { labels: labels, datasets: datasets },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: {
-            display: true, position: 'top',
-            labels: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, boxWidth: 12, padding: 12 }
-          },
-          tooltip: {
-            backgroundColor: '#111A16', titleColor: '#fff', bodyColor: '#A8C4B0',
-            borderColor: '#1E3528', borderWidth: 1,
-            titleFont: { family: "'Inter', sans-serif", size: 12, weight: '600' },
-            bodyFont: { family: "'Inter', sans-serif", size: 11 },
-            cornerRadius: 6, padding: 8,
-            callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(4); } }
-          }
-        },
-        scales: {
-          x: {
-            grid: { display: false },
-            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 }, maxRotation: 0, callback: function (v, i) { return i % 2 === 0 ? labels[i] : ''; } },
-            border: { display: false }
-          },
-          y: {
-            grid: { color: c.grid },
-            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 }, callback: function (v) { return v.toFixed(3); } },
-            beginAtZero: true, border: { display: false },
-            title: { display: true, text: 'Detection density (KDE)', color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 } }
-          }
-        }
-      },
-      plugins: [nightShadePlugin]
-    });
-  }
-
-  function renderAccumulationChart() {
-    var obs = getFilteredObservations();
-    if (!obs.length) return;
-
-    var byDate = {};
-    obs.forEach(function (o) {
-      if (!o.date || !o.species) return;
-      if (!byDate[o.date]) byDate[o.date] = {};
-      byDate[o.date][o.species] = true;
-    });
-    var dates = Object.keys(byDate).sort();
-    if (dates.length < 2) return;
-
-    var seen = {}, labels = [], data = [];
-    dates.forEach(function (d) {
-      Object.keys(byDate[d]).forEach(function (sp) { seen[sp] = true; });
-      labels.push(formatDate(d));
-      data.push(Object.keys(seen).length);
-    });
-
-    var S_obs = data[data.length - 1];
-    var T = dates.length;
-    var speciesDateCount = {};
-    dates.forEach(function (d) {
-      Object.keys(byDate[d]).forEach(function (sp) { speciesDateCount[sp] = (speciesDateCount[sp] || 0) + 1; });
-    });
-    var Q1 = 0, Q2 = 0;
-    Object.values(speciesDateCount).forEach(function (cnt) { if (cnt === 1) Q1++; else if (cnt === 2) Q2++; });
-    var chao2 = Q2 > 0
-      ? S_obs + ((T - 1) / T) * (Q1 * Q1) / (2 * Q2)
-      : (Q1 > 0 ? S_obs + ((T - 1) / T) * Q1 * (Q1 - 1) / 2 : S_obs);
-    chao2 = Math.round(chao2);
-    var Ĉ = (Q1 > 0 && (Q1 + 2 * Q2) > 0)
-      ? (1 - (Q1 / T) * ((T - 1) * Q1 / ((T - 1) * Q1 + 2 * Q2))).toFixed(3)
-      : '1.000';
-
-    var statsEl = document.getElementById('accumulation-stats');
-    if (statsEl) {
-      statsEl.innerHTML = '<div class="accum-stats">' +
-        '<span><b>' + S_obs + '</b> species observed</span>' +
-        '<span class="accum-sep">·</span>' +
-        '<span>Chao2 est: <b>~' + chao2 + '</b></span>' +
-        '<span class="accum-sep">·</span>' +
-        '<span>Coverage Ĉ: <b>' + Ĉ + '</b></span>' +
-        (Q1 > 0 ? '<span class="accum-sep">·</span><span class="accum-note">Q1=' + Q1 + ' rare, Q2=' + Q2 + ' species</span>' : '') +
-        '</div>';
-    }
-
-    var c = getChartColors();
-    if (charts.accumulation) charts.accumulation.destroy();
-    var canvas = document.getElementById('chart-accumulation');
-    if (!canvas) return;
-
-    charts.accumulation = new Chart(canvas, {
-      type: 'line',
-      data: {
-        labels: labels,
-        datasets: [{
-          label: 'Species detected',
-          data: data,
-          borderColor: c.primary,
-          backgroundColor: c.primary + '20',
-          borderWidth: 2.5,
-          fill: true,
-          stepped: 'before',
-          pointRadius: data.length > 30 ? 0 : 4,
-          pointHoverRadius: 6,
-          pointBackgroundColor: c.surface,
-          pointBorderColor: c.primary,
-          pointBorderWidth: 2
-        }]
-      },
-      options: {
-        responsive: true, maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: '#111A16', titleColor: '#fff', bodyColor: '#A8C4B0',
-            borderColor: '#1E3528', borderWidth: 1,
-            titleFont: { family: "'Inter', sans-serif", size: 12, weight: '600' },
-            bodyFont: { family: "'Inter', sans-serif", size: 11 },
-            cornerRadius: 6, padding: 8,
-            callbacks: { label: function (ctx) { return ctx.parsed.y + ' species detected'; } }
-          }
-        },
-        scales: {
-          x: {
-            grid: { display: false },
-            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, maxRotation: 0, maxTicksLimit: 10 },
-            border: { display: false }
-          },
-          y: {
-            grid: { color: c.grid },
-            ticks: { color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 11 }, stepSize: 1 },
-            beginAtZero: true, border: { display: false },
-            title: { display: true, text: 'Cumulative species', color: c.textSecondary, font: { family: "'Inter', sans-serif", size: 10 } }
-          }
-        }
-      }
-    });
-  }
-
-  function renderOverlapMatrix() {
-    var obs = getFilteredObservations();
-    var speciesTimeFracs = {};
-    obs.forEach(function (o) {
-      var t = parseObsTimeFrac(o);
-      if (t === null || !o.species) return;
-      if (!speciesTimeFracs[o.species]) speciesTimeFracs[o.species] = [];
-      speciesTimeFracs[o.species].push(t);
-    });
-
-    var speciesNames = Object.keys(speciesTimeFracs)
-      .filter(function (sp) { return speciesTimeFracs[sp].length >= 10; })
-      .sort(function (a, b) { return speciesTimeFracs[b].length - speciesTimeFracs[a].length; })
-      .slice(0, 8);
-
-    var el = document.getElementById('overlap-matrix');
-    if (!el) return;
-
-    if (speciesNames.length < 2) {
-      var total = Object.keys(speciesTimeFracs).length;
-      el.innerHTML = '<p class="chart-subtitle" style="padding:8px 0">Need ≥2 species with ≥10 events each. ' +
-        'Currently ' + total + ' species in this period' +
-        (total > 0 ? ' (max n=' + Math.max.apply(null, Object.values(speciesTimeFracs).map(function (a) { return a.length; })) + ')' : '') + '.</p>';
-      return;
-    }
-
-    var matrix = [];
-    for (var i = 0; i < speciesNames.length; i++) {
-      matrix[i] = [];
-      for (var j = 0; j < speciesNames.length; j++) {
-        if (i === j) matrix[i][j] = 1.0;
-        else if (j < i) matrix[i][j] = matrix[j][i];
-        else matrix[i][j] = computeDelta4(speciesTimeFracs[speciesNames[i]], speciesTimeFracs[speciesNames[j]]);
-      }
-    }
-
-    function cellStyle(val, diag) {
-      if (diag) return 'background:var(--border-subtle);color:var(--text-muted)';
-      if (val === null) return 'background:transparent;color:var(--text-muted)';
-      if (val >= 0.75) return 'background:rgba(0,180,100,0.28);color:var(--text)';
-      if (val >= 0.50) return 'background:rgba(80,180,80,0.18);color:var(--text)';
-      if (val >= 0.25) return 'background:rgba(200,160,40,0.14);color:var(--text)';
-      return 'background:transparent;color:var(--text-muted)';
-    }
-
-    var html = '<div style="overflow-x:auto"><table class="overlap-table"><thead><tr><th></th>';
-    speciesNames.forEach(function (sp) {
-      html += '<th title="' + escapeHtml(sp) + '">' + escapeHtml(sp.length > 14 ? sp.slice(0, 12) + '…' : sp) + '</th>';
-    });
-    html += '</tr></thead><tbody>';
-    for (var i = 0; i < speciesNames.length; i++) {
-      html += '<tr><th>' + escapeHtml(speciesNames[i].length > 14 ? speciesNames[i].slice(0, 12) + '…' : speciesNames[i]) + ' <span class="overlap-n">(n=' + speciesTimeFracs[speciesNames[i]].length + ')</span></th>';
-      for (var j = 0; j < speciesNames.length; j++) {
-        var val = matrix[i][j];
-        html += '<td style="' + cellStyle(val, i === j) + '">' + (val !== null ? val.toFixed(2) : '—') + '</td>';
-      }
-      html += '</tr>';
-    }
-    html += '</tbody></table></div>';
-    html += '<div class="overlap-legend">' +
-      '<span class="overlap-leg high">≥0.75 High</span>' +
-      '<span class="overlap-leg mod">0.50–0.75 Moderate</span>' +
-      '<span class="overlap-leg low">0.25–0.50 Low</span>' +
-      '<span class="overlap-leg min">&lt;0.25 Minimal</span>' +
-      '</div>';
-    el.innerHTML = html;
+  function renderAnalysis() {
+    var el = document.getElementById('analysis-sections');
+    sectionCharts.forEach(function (c) { c.destroy(); });
+    sectionCharts = [];
+    var sec = SnapReport.sections(currentAnalysis(), 'dark', 'live-');
+    el.innerHTML = sec.html;
+    SnapReport.registerNight(Chart);
+    sec.charts.forEach(function (c) { sectionCharts.push(new Chart(document.getElementById(c.id), SnapReport.withNight(c))); });
   }
 
   function renderGallery() {
@@ -1784,7 +1357,7 @@
     var typeFilter = document.getElementById('gallery-type-filter');
 
     var allWithMedia = getFilteredObservations().filter(function (o) {
-      return o.mediaLink && getThumbnailUrl(o.mediaLink);
+      return !!o.mediaLink;
     }).slice().reverse();
 
     if (!allWithMedia.length) {
@@ -1811,7 +1384,7 @@
     var filtered = allWithMedia.filter(function (o) {
       if (selectedSpecies && o.species !== selectedSpecies) return false;
       if (selectedType) {
-        var isVideo = isVideoUrl(o.mediaLink);
+        var isVideo = isVideoObs(o);
         if (selectedType === 'image' && isVideo) return false;
         if (selectedType === 'video' && !isVideo) return false;
       }
@@ -1825,15 +1398,15 @@
     }
 
     grid.innerHTML = filtered.map(function (obs) {
-      var thumb = getThumbnailUrl(obs.mediaLink);
-      var isVideo = isVideoUrl(obs.mediaLink);
-      return '<a class="gallery-item" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">' +
+      var isVideo = isVideoObs(obs);
+      return '<a class="gallery-item" href="' + escapeHtml(SnapReport.safeUrl(obs.mediaLink)) + '" target="_blank" rel="noopener">' +
         '<div class="gallery-species-badge">' + escapeHtml(obs.species) + '</div>' +
         (isVideo ? '<div class="gallery-video-badge">Video</div>' : '') +
-        '<img class="gallery-img" src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">' +
+        thumbImg(obs.mediaLink, 'gallery-img', obs.species) +
         '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
       '</a>';
     }).join('');
+    watchThumbs(grid);
   }
 
   function setupGalleryFilters() {
@@ -1859,13 +1432,10 @@
 
     section.hidden = false;
     grid.innerHTML = featured.map(function (obs) {
-      var thumb = getThumbnailUrl(obs.mediaLink);
-      var isVideo = isVideoUrl(obs.mediaLink);
-      var mediaEl = thumb
-        ? '<img src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(obs.species) + '" onerror="this.style.display=\'none\'" loading="lazy">'
-        : '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary)">' + (isVideo ? 'Video' : 'Media') + '</div>';
+      var isVideo = isVideoObs(obs);
+      var mediaEl = thumbImg(obs.mediaLink, '', obs.species) || '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-secondary)">' + (isVideo ? 'Video' : 'Media') + '</div>';
 
-      return '<a class="featured-card" href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">' +
+      return '<a class="featured-card" href="' + escapeHtml(SnapReport.safeUrl(obs.mediaLink)) + '" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">' +
         '<div class="featured-card-media">' + mediaEl +
         '<div class="featured-card-star"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div>' +
         '</div>' +
@@ -1880,6 +1450,7 @@
         (obs.notes ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:4px">' + escapeHtml(obs.notes) + '</div>' : '') +
         '</div></a>';
     }).join('');
+    watchThumbs(grid);
   }
 
   function getObsText(obs) {
@@ -1902,12 +1473,14 @@
     }
   }
 
+  function byId(id) { return state.observations.filter(function (o) { return o.id === id; })[0]; }
+
   function renderDataTable() {
     var thead = document.getElementById('data-thead');
     var tbody = document.getElementById('data-tbody');
     var rowCountEl = document.getElementById('table-row-count');
 
-    var rows = getFilteredObservations().slice().reverse();
+    var rows = getPeriodRows().filter(function (o) { return o.cls === 'animal' || o.cls === 'unidentified'; }).reverse();
 
     if (tableSearchQuery) {
       rows = rows.filter(function (obs) { return getObsText(obs).indexOf(tableSearchQuery) > -1; });
@@ -1955,9 +1528,9 @@
     rows = rows.slice(startIdx, startIdx + TABLE_PAGE_SIZE);
 
     if (rowCountEl) {
-      var total = state.observations.length;
+      var total = totalFiltered;
       rowCountEl.textContent = tableSearchQuery
-        ? totalFiltered + ' of ' + total + ' rows'
+        ? totalFiltered + ' matching rows'
         : total + ' row' + (total !== 1 ? 's' : '');
       if (totalPages > 1) rowCountEl.textContent += ' (page ' + (tablePage + 1) + '/' + totalPages + ')';
     }
@@ -1970,16 +1543,15 @@
 
     tbody.innerHTML = rows.map(function (obs) {
       var mediaCell = obs.mediaLink
-        ? '<a href="' + escapeHtml(obs.mediaLink) + '" target="_blank" rel="noopener">View</a>'
+        ? '<a href="' + escapeHtml(SnapReport.safeUrl(obs.mediaLink)) + '" target="_blank" rel="noopener">View</a>'
         : '—';
       var behaviorCell = obs.behavior || '—';
       if (obs.behavior === 'Feeding' && obs.feedingOn) behaviorCell += ' on ' + obs.feedingOn;
       var locCell = obs.locationName || (obs.latitude && obs.longitude ? obs.latitude + ', ' + obs.longitude : '—');
-      var origIdx = state.observations.indexOf(obs);
       var row = '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
-        '<td><div class="species-cell"><span class="species-dot"></span><strong>' + escapeHtml(obs.species) + '</strong></div></td>' +
+        '<td><div class="species-cell"><span class="species-dot"></span><strong>' + (escapeHtml(obs.species) || 'Unidentified') + '</strong></div></td>' +
         '<td>' + obs.count + '</td>' +
         '<td>' + escapeHtml(behaviorCell) + '</td>' +
         '<td>' + escapeHtml(locCell) + '</td>' +
@@ -1988,19 +1560,22 @@
       state.customFields.forEach(function (f) {
         row += '<td>' + escapeHtml(obs.custom[f] || '—') + '</td>';
       });
-      row += '<td><button class="btn-delete-row" data-idx="' + origIdx + '" title="Delete">&#10005;</button></td>';
+      row += '<td class="row-actions"><button class="btn-ghost btn-edit-row" data-id="' + escapeHtml(obs.id) + '">Edit</button><button class="btn-delete-row" data-id="' + escapeHtml(obs.id) + '" title="Delete">&#10005;</button></td>';
       row += '</tr>';
       return row;
     }).join('');
 
     tbody.querySelectorAll('.btn-delete-row').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        var idx = parseInt(btn.getAttribute('data-idx'));
-        var obs = state.observations[idx];
+        var obs = byId(btn.dataset.id);
         if (!obs) return;
-        if (!confirm('Delete observation: ' + obs.species + ' on ' + obs.date + '?')) return;
-        deleteObservation(idx);
+        if (!confirm('Delete observation: ' + (obs.species || 'unidentified') + ' on ' + obs.date + '?')) return;
+        deleteObservation(obs);
       });
+    });
+
+    tbody.querySelectorAll('.btn-edit-row').forEach(function (btn) {
+      btn.addEventListener('click', function () { openEdit(byId(btn.dataset.id)); });
     });
 
     var paginationWrap = document.getElementById('table-pagination');
@@ -2008,7 +1583,7 @@
       paginationWrap = document.createElement('div');
       paginationWrap.id = 'table-pagination';
       paginationWrap.className = 'table-pagination';
-      var tableWrap = document.querySelector('.table-wrap');
+      var tableWrap = document.querySelector('#view-reports .table-wrap');
       if (tableWrap) tableWrap.parentNode.insertBefore(paginationWrap, tableWrap.nextSibling);
     }
     if (totalPages > 1) {
@@ -2026,41 +1601,12 @@
 
   function exportCSV() {
     if (!state.observations.length) { toast('No data to export', 'error'); return; }
-
-    var headers = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Feeding On', 'Latitude', 'Longitude', 'Location Name', 'Media Link', 'Notes'];
-    state.customFields.forEach(function (f) { headers.push(f); });
-
-    var rows = [headers.join(',')];
-    state.observations.forEach(function (obs) {
-      var row = [
-        csvCell(obs.date), csvCell(obs.time), csvCell(obs.species),
-        obs.count, csvCell(obs.behavior), csvCell(obs.feedingOn),
-        csvCell(obs.latitude), csvCell(obs.longitude), csvCell(obs.locationName),
-        csvCell(obs.mediaLink), csvCell(obs.notes)
-      ];
-      state.customFields.forEach(function (f) { row.push(csvCell(obs.custom[f] || '')); });
-      rows.push(row.join(','));
+    var head = ['Record ID', 'Event ID', 'Class', 'Date', 'Time', 'Time Source', 'Species', 'Species As Entered', 'Count', 'Behavior', 'Feeding On', 'Station', 'Latitude', 'Longitude', 'Deployment ID', 'File Name', 'Media Link', 'Notes'];
+    var rows = state.observations.map(function (o) {
+      return [o.id, o.eventId, o.cls, o.date, o.time, o.timeSource, o.species, o.speciesRaw, o.count, o.behavior, o.feedingOn, o.station, o.latitude, o.longitude, o.deployment ? o.deployment.id : '', o.fileName, o.mediaLink, o.notes]
+        .concat(state.customFields.map(function (f) { return o.custom[f]; }));
     });
-
-    var blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = (state.currentProject || 'snapwild') + '_export.csv';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    toast('CSV exported', 'success');
-  }
-
-  function csvCell(val) {
-    if (!val) return '';
-    var s = String(val);
-    if (s.indexOf(',') > -1 || s.indexOf('"') > -1 || s.indexOf('\n') > -1) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    return s;
+    saveBlob(new Blob(['\ufeff' + SnapExport.csv([head.concat(state.customFields)].concat(rows))], { type: 'text/csv;charset=utf-8' }), fileBase() + '.csv');
   }
 
   // ===== Utilities =====
@@ -2205,23 +1751,22 @@
   var reportPeriod = 'all';
   var reportCustomMonth = '';
 
+  function getPeriod() {
+    var now = today(), m = reportPeriod === 'month' ? now.slice(0, 7) : reportCustomMonth;
+    if (reportPeriod === 'year') return { from: now.slice(0, 4) + '-01-01', to: now.slice(0, 4) + '-12-31' };
+    if ((reportPeriod === 'month' || reportPeriod === 'custom') && m) return { from: m + '-01', to: m + '-' + String(daysInMonth(+m.slice(5), +m.slice(0, 4))).padStart(2, '0') };
+    return { from: '', to: '' };
+  }
+
+  // One row per file, all classes.
+  function getPeriodRows() {
+    var p = getPeriod();
+    return state.observations.filter(function (o) { return (!p.from || o.date >= p.from) && (!p.to || o.date <= p.to); });
+  }
+
+  // One row per event, animals only.
   function getFilteredObservations() {
-    var obs = state.observations;
-    if (reportPeriod === 'all') return obs;
-    var now = new Date();
-    var year = now.getFullYear();
-    var month = String(now.getMonth() + 1).padStart(2, '0');
-    if (reportPeriod === 'year') {
-      return obs.filter(function (o) { return o.date && o.date.substring(0, 4) === String(year); });
-    }
-    if (reportPeriod === 'month') {
-      var prefix = year + '-' + month;
-      return obs.filter(function (o) { return o.date && o.date.substring(0, 7) === prefix; });
-    }
-    if (reportPeriod === 'custom' && reportCustomMonth) {
-      return obs.filter(function (o) { return o.date && o.date.substring(0, 7) === reportCustomMonth; });
-    }
-    return obs;
+    return SnapStats.collapseEvents(getPeriodRows().filter(function (o) { return o.cls === 'animal'; }));
   }
 
   function getReportPeriodLabel() {
@@ -2231,7 +1776,8 @@
       var now = new Date();
       return now.toLocaleString('default', { month: 'long', year: 'numeric' });
     }
-    if (reportPeriod === 'custom' && reportCustomMonth) {
+    if (reportPeriod === 'custom' && !reportCustomMonth) return 'All Time';
+    if (reportPeriod === 'custom') {
       var parts = reportCustomMonth.split('-');
       var d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1);
       return d.toLocaleString('default', { month: 'long', year: 'numeric' });
@@ -2244,6 +1790,8 @@
     var emailBtn = document.getElementById('email-report-btn');
     if (dlBtn) dlBtn.addEventListener('click', generateHTMLReport);
     if (emailBtn) emailBtn.addEventListener('click', openEmailModal);
+    document.getElementById('export-history-btn').addEventListener('click', exportHistory);
+    document.getElementById('export-camtrap-btn').addEventListener('click', exportCamtrapDp);
 
     var tabs = document.querySelectorAll('.period-tab');
     tabs.forEach(function (tab) {
@@ -2268,433 +1816,53 @@
     document.addEventListener('change', function (e) {
       if (e.target && e.target.id === 'indep-threshold') {
         indepThreshold = parseInt(e.target.value) || 0;
-        renderIndependentEventsSummary();
+        renderAnalysis();
       }
     });
   }
 
-  function buildReportHtml(obs, project, periodLabel, chartJsSrc) {
-    var speciesCounts = {};
-    var totalIndiv = 0;
-    var hourCounts = new Array(24).fill(0);
-    var dateSet = {};
-    var locationCounts = {};
-    var behaviorCounts = {};
-
-    obs.forEach(function (o) {
-      if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
-      totalIndiv += o.count;
-      if (o.date) dateSet[o.date] = true;
-      if (o.time) {
-        var h = parseInt(o.time.split(':')[0]);
-        if (!isNaN(h) && h >= 0 && h < 24) hourCounts[h]++;
-      }
-      if (o.locationName) locationCounts[o.locationName] = (locationCounts[o.locationName] || 0) + 1;
-      if (o.behavior) behaviorCounts[o.behavior] = (behaviorCounts[o.behavior] || 0) + 1;
-    });
-
-    var speciesEntries = Object.entries(speciesCounts).sort(function (a, b) { return b[1] - a[1]; });
-    var uniqueSpecies = speciesEntries.length;
-    var surveyDays = Object.keys(dateSet).length;
-    var dates = Object.keys(dateSet).sort();
-    var dateRange = dates.length ? dates[0] + ' to ' + dates[dates.length - 1] : 'N/A';
-
-    var dateCounts = {};
-    obs.forEach(function (o) { if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1; });
-    var timelineDates = Object.keys(dateCounts).sort();
-    var timelineCounts = timelineDates.map(function (d) { return dateCounts[d]; });
-
-    var featuredObs = obs.filter(function (o) { return o.featured && o.mediaLink; }).slice().reverse();
-    var featuredHtml = '';
-    if (featuredObs.length) {
-      featuredHtml = '<h2 style="color:#D97706;border-color:#F59E0B">' +
-        '<svg width="18" height="18" viewBox="0 0 24 24" fill="#F59E0B" style="vertical-align:middle;margin-right:6px"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>' +
-        'Featured Media</h2><div class="featured">';
-      featuredObs.forEach(function (o) {
-        var thumb = getThumbnailUrl(o.mediaLink);
-        featuredHtml += '<div class="feat-card">' +
-          (thumb ? '<a href="' + escapeHtml(o.mediaLink) + '" target="_blank"><img src="' + escapeHtml(thumb) + '" alt="' + escapeHtml(o.species) + '" onerror="this.style.display=\'none\'"></a>' : '') +
-          '<div class="feat-info"><strong>' + escapeHtml(o.species) + '</strong>' +
-          '<span>' + escapeHtml(o.date) + ' &middot; ' + o.count + ' ind.' +
-          (o.locationName ? ' &middot; ' + escapeHtml(o.locationName) : '') +
-          (o.behavior ? ' &middot; ' + escapeHtml(o.behavior) : '') + '</span>' +
-          (o.notes ? '<span style="font-style:italic">' + escapeHtml(o.notes) + '</span>' : '') +
-          '</div></div>';
-      });
-      featuredHtml += '</div>';
-    }
-
-    var locationEntries = Object.entries(locationCounts).sort(function (a, b) { return b[1] - a[1]; });
-    var locTableHtml = '';
-    if (locationEntries.length > 1) {
-      locTableHtml = '<h2>Observations by Location</h2><div style="overflow-x:auto"><table><thead><tr><th>Location</th><th>Observations</th><th>% of Total</th></tr></thead><tbody>';
-      locationEntries.forEach(function (e) {
-        locTableHtml += '<tr><td>' + escapeHtml(e[0]) + '</td><td>' + e[1] + '</td><td>' + (e[1] / obs.length * 100).toFixed(1) + '%</td></tr>';
-      });
-      locTableHtml += '</tbody></table></div>';
-    }
-
-    var speciesTableHtml = '<h2>Species Summary</h2><div style="overflow-x:auto"><table><thead><tr><th>Species</th><th>Individuals</th><th>Observations</th><th>% of Total</th></tr></thead><tbody>';
-    var speciesObsCounts = {};
-    obs.forEach(function (o) { if (o.species) speciesObsCounts[o.species] = (speciesObsCounts[o.species] || 0) + 1; });
-    speciesEntries.forEach(function (e) {
-      speciesTableHtml += '<tr><td>' + escapeHtml(e[0]) + '</td><td>' + e[1] + '</td><td>' + (speciesObsCounts[e[0]] || 0) + '</td><td>' + (e[1] / totalIndiv * 100).toFixed(1) + '%</td></tr>';
-    });
-    speciesTableHtml += '</tbody></table></div>';
-
-    var tableRows = obs.slice().reverse().slice(0, 200).map(function (o) {
-      return '<tr><td>' + escapeHtml(o.date) + '</td><td>' + escapeHtml(o.time) +
-        '</td><td>' + escapeHtml(o.species) + '</td><td>' + o.count +
-        '</td><td>' + escapeHtml(o.behavior) + '</td><td>' + escapeHtml(o.locationName) +
-        '</td><td>' + escapeHtml(o.notes) + '</td></tr>';
-    }).join('');
-
-    var speciesLabels = JSON.stringify(speciesEntries.slice(0, 12).map(function (e) { return e[0]; }));
-    var speciesData = JSON.stringify(speciesEntries.slice(0, 12).map(function (e) { return e[1]; }));
-    var hourLabels = JSON.stringify(hourCounts.map(function (_, i) { return String(i).padStart(2, '0') + ':00'; }));
-    var hourData = JSON.stringify(hourCounts);
-    var tlLabels = JSON.stringify(timelineDates);
-    var tlData = JSON.stringify(timelineCounts);
-    var behaviorLabels = JSON.stringify(Object.keys(behaviorCounts));
-    var behaviorData = JSON.stringify(Object.values(behaviorCounts));
-
-    var spActData = {};
-    obs.forEach(function (o) {
-      if (!o.species || !o.time) return;
-      var h = parseInt(o.time.split(':')[0]);
-      if (isNaN(h) || h < 0 || h >= 24) return;
-      if (!spActData[o.species]) spActData[o.species] = new Array(24).fill(0);
-      spActData[o.species][h] += o.count;
-    });
-    var spActNames = Object.keys(spActData).sort(function (a, b) {
-      return spActData[b].reduce(function (s, v) { return s + v; }, 0) -
-             spActData[a].reduce(function (s, v) { return s + v; }, 0);
-    }).slice(0, 8);
-
-    var chartColors = ['#00E5A0','#4FC3F7','#FFB347','#FF6B9D','#B39DDB','#FF8A65','#F9E04B','#80DEEA'];
-
-    // ── Statistical analytics pre-computation (runs in app, results embedded as data) ─────────
-
-    // 1. Independent events (30-min threshold)
-    var indepObs30 = getIndependentEvents(obs, 30);
-    var iRaw = obs.length, iCount = indepObs30.length;
-    var spRawCnt = {}, spIndepCnt = {};
-    obs.forEach(function (o) { if (o.species) spRawCnt[o.species] = (spRawCnt[o.species] || 0) + 1; });
-    indepObs30.forEach(function (o) { if (o.species) spIndepCnt[o.species] = (spIndepCnt[o.species] || 0) + 1; });
-    var spForIndep = Object.keys(spRawCnt).sort(function (a, b) { return spRawCnt[b] - spRawCnt[a]; }).slice(0, 10);
-    var indepTableRows = '';
-    spForIndep.forEach(function (sp) {
-      var r = spRawCnt[sp], ie = spIndepCnt[sp] || 0, pct = r ? Math.round(ie / r * 100) : 0;
-      indepTableRows += '<tr><td>' + escapeHtml(sp) + '</td><td>' + r + '</td><td>' + ie + '</td>' +
-        '<td><div style="display:flex;align-items:center;gap:5px">' +
-        '<div style="width:' + pct + '%;height:7px;background:#1B7A5A;border-radius:4px;min-width:2px;max-width:100px;flex-shrink:0"></div>' +
-        '<span>' + pct + '%</span></div></td></tr>';
-    });
-
-    // 2. KDE per species (uses all obs for time fracs, consistent with in-app rendering)
-    var spFracs = {};
-    obs.forEach(function (o) {
-      var t = parseObsTimeFrac(o); if (t === null || !o.species) return;
-      if (!spFracs[o.species]) spFracs[o.species] = [];
-      spFracs[o.species].push(t);
-    });
-    var kdeSpp = Object.keys(spFracs)
-      .filter(function (sp) { return spFracs[sp].length >= 5; })
-      .sort(function (a, b) { return spFracs[b].length - spFracs[a].length; })
-      .slice(0, 6);
-    var DIEL_PAL = {
-      'diel-nocturnal': ['#6B46C1', '#EDE9FE'],
-      'diel-diurnal': ['#92400E', '#FEF3C7'],
-      'diel-crepuscular': ['#9A3412', '#FEE2E2'],
-      'diel-cathemeral': ['#166534', '#DCFCE7']
-    };
-    var kdeSeriesForReport = kdeSpp.map(function (sp, i) {
-      var fracs = spFracs[sp];
-      return {
-        label: sp + ' (n=' + fracs.length + ')',
-        data: computeKDE24(fracs, chooseKappa(fracs.length)),
-        borderColor: chartColors[i % chartColors.length],
-        backgroundColor: 'transparent',
-        borderWidth: 2.5, fill: false, tension: 0.5, pointRadius: 0, pointHoverRadius: 5
-      };
-    });
-    var dielBadgesHtml = '';
-    if (kdeSpp.length) {
-      dielBadgesHtml = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">';
-      kdeSpp.forEach(function (sp) {
-        var d = getDielClass(spFracs[sp]), n = spFracs[sp].length;
-        var pal = DIEL_PAL[d.css] || ['#555', '#f0f0f0'];
-        dielBadgesHtml += '<span style="display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:20px;font-size:12px;background:' + pal[1] + ';color:' + pal[0] + '">' +
-          '<b>' + escapeHtml(sp) + '</b>&ensp;' + escapeHtml(d.label) +
-          (n >= 10 ? '&ensp;<small>' + d.pct + '%</small>' : '&ensp;<small>(n=' + n + ')</small>') + '</span>';
-      });
-      dielBadgesHtml += '</div>';
-    }
-
-    // 3. Accumulation & Chao2 richness estimator
-    var aByDate = {};
-    obs.forEach(function (o) {
-      if (!o.date || !o.species) return;
-      if (!aByDate[o.date]) aByDate[o.date] = {};
-      aByDate[o.date][o.species] = true;
-    });
-    var aDates = Object.keys(aByDate).sort();
-    var aSeen = {}, aLabels = [], aPts = [];
-    aDates.forEach(function (d) {
-      Object.keys(aByDate[d]).forEach(function (sp) { aSeen[sp] = true; });
-      aLabels.push(d); aPts.push(Object.keys(aSeen).length);
-    });
-    var aS = aPts.length ? aPts[aPts.length - 1] : 0, aT = aDates.length;
-    var spDayC = {};
-    aDates.forEach(function (d) { Object.keys(aByDate[d]).forEach(function (sp) { spDayC[sp] = (spDayC[sp] || 0) + 1; }); });
-    var aQ1 = 0, aQ2 = 0;
-    Object.keys(spDayC).forEach(function (sp) { if (spDayC[sp] === 1) aQ1++; else if (spDayC[sp] === 2) aQ2++; });
-    var aChao2 = aQ2 > 0 ? Math.round(aS + ((aT - 1) / aT) * (aQ1 * aQ1) / (2 * aQ2)) :
-      (aQ1 > 0 ? Math.round(aS + ((aT - 1) / aT) * aQ1 * (aQ1 - 1) / 2) : aS);
-    var aCov = (aQ1 > 0 && (aQ1 + 2 * aQ2) > 0) ?
-      (1 - (aQ1 / aT) * ((aT - 1) * aQ1 / ((aT - 1) * aQ1 + 2 * aQ2))).toFixed(3) : '1.000';
-    var accumStatsStr = aS + ' species &middot; Chao2 ~' + aChao2 + ' &middot; Coverage Ĉ: ' + aCov +
-      (aQ1 > 0 ? ' &middot; <small style="color:#aaa">Q1=' + aQ1 + ', Q2=' + aQ2 + '</small>' : '');
-
-    // 4. Temporal overlap matrix (Δ̂4 — Ridout & Linkie 2009)
-    var ovSpp = Object.keys(spFracs)
-      .filter(function (sp) { return spFracs[sp].length >= 10; })
-      .sort(function (a, b) { return spFracs[b].length - spFracs[a].length; })
-      .slice(0, 8);
-    var ovHtml = '';
-    if (ovSpp.length < 2) {
-      var ovMaxN = 0;
-      Object.keys(spFracs).forEach(function (sp) { if (spFracs[sp].length > ovMaxN) ovMaxN = spFracs[sp].length; });
-      ovHtml = '<p style="font-size:13px;color:#888;padding:8px 0">Need ≥2 species with ≥10 observations each.' +
-        (Object.keys(spFracs).length > 0 ? ' Currently max n=' + ovMaxN + '. More data needed to enable this analysis.' : '') + '</p>';
-    } else {
-      var ovM = [], oi, oj;
-      for (oi = 0; oi < ovSpp.length; oi++) {
-        ovM[oi] = [];
-        for (oj = 0; oj < ovSpp.length; oj++) {
-          if (oi === oj) ovM[oi][oj] = 1.0;
-          else if (oj < oi) ovM[oi][oj] = ovM[oj][oi];
-          else ovM[oi][oj] = computeDelta4(spFracs[ovSpp[oi]], spFracs[ovSpp[oj]]);
-        }
-      }
-      var ovCS = function (v, d) {
-        if (d) return 'background:#f0f9f5;color:#999';
-        if (v === null) return 'color:#ccc';
-        if (v >= 0.75) return 'background:rgba(0,180,100,0.28);color:#065F46';
-        if (v >= 0.50) return 'background:rgba(80,180,80,0.18);color:#15803D';
-        if (v >= 0.25) return 'background:rgba(200,160,40,0.14);color:#92400E';
-        return 'color:#aaa';
-      };
-      ovHtml = '<div style="overflow-x:auto"><table style="width:auto;min-width:100%;border-collapse:collapse;font-size:12px"><thead><tr><th style="background:#f0f9f5;padding:5px 8px"></th>';
-      ovSpp.forEach(function (sp) {
-        ovHtml += '<th style="background:#f0f9f5;padding:5px 8px;color:#1B7A5A;font-size:11px;white-space:nowrap" title="' + escapeHtml(sp) + '">' +
-          escapeHtml(sp.length > 14 ? sp.slice(0, 12) + '…' : sp) + '</th>';
-      });
-      ovHtml += '</tr></thead><tbody>';
-      for (oi = 0; oi < ovSpp.length; oi++) {
-        ovHtml += '<tr><th style="background:#f0f9f5;padding:5px 8px;text-align:left;color:#1B7A5A;font-size:11px;white-space:nowrap">' +
-          escapeHtml(ovSpp[oi].length > 14 ? ovSpp[oi].slice(0, 12) + '…' : ovSpp[oi]) +
-          ' <span style="font-weight:400;color:#999">(n=' + spFracs[ovSpp[oi]].length + ')</span></th>';
-        for (oj = 0; oj < ovSpp.length; oj++) {
-          var v = ovM[oi][oj];
-          ovHtml += '<td style="padding:5px 8px;text-align:center;' + ovCS(v, oi === oj) + '">' +
-            (v !== null ? v.toFixed(2) : '&mdash;') + '</td>';
-        }
-        ovHtml += '</tr>';
-      }
-      ovHtml += '</tbody></table></div>' +
-        '<div style="display:flex;gap:8px;font-size:11px;margin-top:8px;flex-wrap:wrap">' +
-        '<span style="padding:2px 8px;border-radius:4px;background:rgba(0,180,100,0.28);color:#065F46">≥0.75 High</span>' +
-        '<span style="padding:2px 8px;border-radius:4px;background:rgba(80,180,80,0.18);color:#15803D">0.50–0.75 Moderate</span>' +
-        '<span style="padding:2px 8px;border-radius:4px;background:rgba(200,160,40,0.14);color:#92400E">0.25–0.50 Low</span>' +
-        '<span style="color:#aaa">&lt;0.25 Minimal</span></div>';
-    }
-
-    // 5. Analytics HTML section (pre-computed server-side, no extra client JS needed except charts)
-    var analyticsHtml =
-      '<h2>Statistical Analytics</h2>' +
-      '<p style="font-size:12px;color:#888;margin:-10px 0 20px">Independent events filter (30 min) · von Mises KDE · Chao2 richness estimator · Δ̂4 pairwise temporal overlap (Ridout &amp; Linkie 2009)</p>' +
-      '<div class="chart-wrap" style="margin-bottom:20px">' +
-      '<h3>Independent Events <span style="font-weight:400;color:#888;font-size:12px">(30-min filter)</span></h3>' +
-      '<div style="display:flex;gap:24px;flex-wrap:wrap;padding:14px;background:#f0f9f5;border-radius:8px;margin-bottom:14px;align-items:center">' +
-      '<div style="text-align:center"><div style="font-size:28px;font-weight:700;color:#1B7A5A">' + iRaw + '</div><div style="font-size:13px;color:#555">Raw observations</div></div>' +
-      '<div style="font-size:22px;color:#ccc">→</div>' +
-      '<div style="text-align:center"><div style="font-size:28px;font-weight:700;color:#1B7A5A">' + iCount + '</div><div style="font-size:13px;color:#555">Independent events</div></div>' +
-      (iRaw > iCount ? '<div style="font-size:12px;color:#888">' + Math.round((1 - iCount / iRaw) * 100) + '% redundant detections removed</div>' : '') +
-      '</div>' +
-      (spForIndep.length > 1 ? '<div style="overflow-x:auto"><table><thead><tr><th>Species</th><th>All obs</th><th>Independent</th><th>Retained</th></tr></thead><tbody>' + indepTableRows + '</tbody></table></div>' : '') +
-      '</div>' +
-      '<div class="charts">' +
-      (kdeSeriesForReport.length ?
-        '<div class="chart-wrap chart-full"><h3>Diel Activity Patterns (von Mises KDE)</h3>' + dielBadgesHtml +
-        '<div style="height:220px;position:relative"><canvas id="c-kde"></canvas></div></div>' : '') +
-      (aDates.length >= 2 ?
-        '<div class="chart-wrap"><h3>Species Accumulation</h3>' +
-        '<p style="font-size:12px;color:#555;margin-bottom:8px">' + accumStatsStr + '</p>' +
-        '<div style="height:200px;position:relative"><canvas id="c-accum"></canvas></div></div>' : '') +
-      '<div class="chart-wrap' + (aDates.length >= 2 ? '' : ' chart-full') + '">' +
-      '<h3>Temporal Overlap (Δ̂4)</h3>' + ovHtml + '</div>' +
-      '</div>';
-
-    // 6. Analytics chart JS (runs client-side inside the report's else-Chart block)
-    var analyticsChartJs = '';
-    if (kdeSeriesForReport.length) {
-      analyticsChartJs +=
-        '(function(){var kc=document.getElementById("c-kde");if(!kc)return;' +
-        'var np={id:"ns",beforeDraw:function(c){var x=c.scales.x,y=c.scales.y;if(!x||!y)return;' +
-        'var ctx=c.ctx;ctx.save();ctx.fillStyle="rgba(0,0,0,0.1)";' +
-        'var x0=x.getPixelForValue(0),x6=x.getPixelForValue(6),x19=x.getPixelForValue(19);' +
-        'ctx.fillRect(x0,y.top,x6-x0,y.height);ctx.fillRect(x19,y.top,x.right-x19,y.height);ctx.restore();}};' +
-        'new Chart(kc,{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(kdeSeriesForReport) + '},' +
-        'options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},' +
-        'plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},' +
-        'tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.dataset.label+": "+ctx.parsed.y.toFixed(4);}}}},' +
-        'scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%2===0?this.getLabelForValue(i):""}},border:{display:false}},' +
-        'y:{grid:{color:"rgba(0,0,0,0.05)"},beginAtZero:true,border:{display:false},' +
-        'ticks:{callback:function(v){return v.toFixed(3)}},title:{display:true,text:"Detection density (KDE)"}}}},' +
-        'plugins:[np]});})();';
-    }
-    if (aDates.length >= 2) {
-      analyticsChartJs +=
-        '(function(){var ac=document.getElementById("c-accum");if(!ac)return;' +
-        'new Chart(ac,{type:"line",data:{labels:' + JSON.stringify(aLabels) + ',datasets:[{' +
-        'data:' + JSON.stringify(aPts) + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",' +
-        'borderWidth:2.5,fill:true,stepped:"before",pointRadius:' + (aPts.length > 30 ? 0 : 4) + ',pointHoverRadius:6}]},' +
-        'options:{responsive:true,maintainAspectRatio:false,interaction:{mode:"index",intersect:false},' +
-        'plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.y+" species detected";}}}},' +
-        'scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:8},border:{display:false}},' +
-        'y:{grid:{color:"rgba(0,0,0,0.05)"},beginAtZero:true,border:{display:false},ticks:{stepSize:1},' +
-        'title:{display:true,text:"Cumulative species"}}}}});})();';
-    }
-
-    // Inline Chart.js when we have it; otherwise load from CDNs in turn (needs internet when opened)
-    var chartScriptTag = chartJsSrc
-      ? '<script>' + chartJsSrc.replace(/<\/script/gi, '<\\/script') + '<\/script>'
-      : CHART_JS_URLS.map(function (u, i) {
-          var tag = '<script src="' + u + '"><\\/script>';
-          return i === 0
-            ? '<script src="' + u + '"><\/script>'
-            : '<script>window.Chart||document.write(\'' + tag + '\')<\/script>';
-        }).join('');
-
-    return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<title>SnapWild Report — ' + escapeHtml(project) + '</title>' +
-      '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">' +
-      chartScriptTag +
-      '<style>' +
-      '*{margin:0;padding:0;box-sizing:border-box}' +
-      'body{font-family:"Inter",-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;padding:0;line-height:1.5}' +
-      '.header{background:linear-gradient(135deg,#1B7A5A 0%,#145D44 100%);color:#fff;padding:32px 40px;margin-bottom:32px}' +
-      '.header h1{font-size:28px;margin-bottom:4px;font-weight:700;letter-spacing:-0.5px}' +
-      '.header .meta{color:rgba(255,255,255,0.85);font-size:14px;margin:0}' +
-      '.header .period-badge{display:inline-block;background:rgba(255,255,255,0.2);padding:4px 14px;border-radius:20px;font-size:13px;font-weight:500;margin-top:8px}' +
-      '.content{max-width:960px;margin:0 auto;padding:0 24px 40px}' +
-      'h2{font-size:18px;margin:32px 0 14px;border-bottom:2px solid #1B7A5A;padding-bottom:6px;color:#1B7A5A}' +
-      '.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:28px}' +
-      '.kpi{background:#f0f9f5;border-radius:12px;padding:20px;text-align:center;border:1px solid #d4ede3}' +
-      '.kpi-val{font-size:32px;font-weight:700;color:#1B7A5A}.kpi-lbl{font-size:13px;color:#555;margin-top:4px;font-weight:500}' +
-      '.charts{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px}' +
-      '.chart-wrap{background:#fafafa;border-radius:12px;padding:20px;border:1px solid #e5e7eb}' +
-      '.chart-wrap h3{font-size:14px;color:#555;margin-bottom:12px;font-weight:600}' +
-      '.chart-wrap canvas{max-height:280px}' +
-      '.chart-full{grid-column:1/-1}' +
-      '.featured{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-bottom:28px}' +
-      '.feat-card{border-radius:12px;overflow:hidden;border:2px solid #FDE68A;background:#FFFBEB}' +
-      '.feat-card img{width:100%;height:180px;object-fit:cover;display:block}' +
-      '.feat-info{padding:12px 14px;font-size:13px;line-height:1.6}' +
-      '.feat-info strong{font-size:15px;display:block;color:#1a1a2e}' +
-      '.feat-info span{display:block;color:#666}' +
-      'table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:28px}' +
-      'th,td{padding:8px 12px;text-align:left;border-bottom:1px solid #e5e7eb}' +
-      'th{background:#f0f9f5;font-weight:600;color:#1B7A5A;position:sticky;top:0}' +
-      'tr:nth-child(even){background:#fafafa}tr:hover{background:#f0f9f5}' +
-      '.footer{margin-top:40px;padding:20px;border-top:2px solid #e5e7eb;font-size:12px;color:#888;text-align:center}' +
-      '.pdf-btn{position:fixed;bottom:24px;right:24px;background:#1B7A5A;color:#fff;border:none;padding:12px 22px;border-radius:10px;cursor:pointer;font-size:14px;font-weight:600;z-index:1000;box-shadow:0 4px 12px rgba(27,122,90,0.4);transition:background 0.2s,transform 0.1s}.pdf-btn:hover{background:#145D44;transform:translateY(-1px)}.pdf-btn:active{transform:translateY(0)}' +
-      '.p-img{display:none;max-width:100%;height:auto}' +
-      '@media print{.header{margin-bottom:16px;padding:20px}body{font-size:12px}.charts{grid-template-columns:1fr}.chart-wrap,.feat-card{break-inside:avoid}.pdf-btn{display:none}canvas{display:none!important}.p-img{display:block!important;max-width:100%;height:auto}}' +
-      '@media (max-width:640px){.kpis{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.featured{grid-template-columns:1fr}}' +
-      '</style></head><body>' +
-      '<button class="pdf-btn" onclick="window.print()">Save as PDF</button>' +
-      '<div class="header">' +
-      '<h1>SnapWild — ' + escapeHtml(project) + '</h1>' +
-      '<p class="meta">Wildlife Camera Trap Survey Report</p>' +
-      '<span class="period-badge">' + escapeHtml(periodLabel) + ' &nbsp;|&nbsp; ' + escapeHtml(dateRange) + '</span>' +
-      '<p class="meta" style="margin-top:8px">Generated: ' + new Date().toLocaleDateString('en-US', {year:'numeric',month:'long',day:'numeric'}) + '</p>' +
-      '</div>' +
-      '<div class="content">' +
-      '<div class="kpis">' +
-      '<div class="kpi"><div class="kpi-val">' + obs.length + '</div><div class="kpi-lbl">Observations</div></div>' +
-      '<div class="kpi"><div class="kpi-val">' + uniqueSpecies + '</div><div class="kpi-lbl">Species</div></div>' +
-      '<div class="kpi"><div class="kpi-val">' + totalIndiv + '</div><div class="kpi-lbl">Individuals</div></div>' +
-      '<div class="kpi"><div class="kpi-val">' + surveyDays + '</div><div class="kpi-lbl">Survey Days</div></div>' +
-      '</div>' +
-      featuredHtml +
-      '<div class="charts">' +
-      '<div class="chart-wrap"><h3>Species Distribution</h3><canvas id="c-species"></canvas></div>' +
-      '<div class="chart-wrap"><h3>Behavior Breakdown</h3><canvas id="c-behavior"></canvas></div>' +
-      '<div class="chart-wrap"><h3>Activity Pattern (Hour of Day)</h3><canvas id="c-activity"></canvas></div>' +
-      '<div class="chart-wrap chart-full"><h3>Observation Timeline</h3><canvas id="c-timeline"></canvas></div>' +
-      (spActNames.length ? '<div class="chart-wrap chart-full"><h3>Species Activity Timeframe</h3><canvas id="c-sp-activity"></canvas></div>' : '') +
-      '</div>' +
-      analyticsHtml +
-      speciesTableHtml +
-      locTableHtml +
-      '<h2>Observation Log</h2><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Time</th><th>Species</th><th>Count</th><th>Behavior</th><th>Location</th><th>Notes</th></tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
-      '<div class="footer">Generated by SnapWild &middot; Camera Trap Data Management &middot; The Liana Trust</div>' +
-      '</div>' +
-      '<script>' +
-      'if(typeof Chart==="undefined"){document.querySelectorAll(".chart-wrap canvas").forEach(function(c){var p=document.createElement("p");p.style.cssText="padding:40px 12px;text-align:center;color:#888;font-size:13px";p.textContent="Chart unavailable: the charting library could not be loaded. Connect to the internet and reopen this file.";c.replaceWith(p);});}else{' +
-      'Chart.defaults.animation.duration=800;Chart.defaults.animation.easing="easeOutQuart";' +
-      'var cc=' + JSON.stringify(chartColors) + ';' +
-      'new Chart(document.getElementById("c-species"),{type:"bar",data:{labels:' + speciesLabels + ',datasets:[{data:' + speciesData + ',backgroundColor:cc.slice(0,' + speciesEntries.slice(0, 12).length + '),borderRadius:4,borderSkipped:false}]},options:{indexAxis:"y",responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.x+" individuals";}}}},scales:{x:{grid:{display:false},border:{display:false}},y:{grid:{display:false},border:{display:false}}}}});' +
-      'new Chart(document.getElementById("c-behavior"),{type:"doughnut",data:{labels:' + behaviorLabels + ',datasets:[{data:' + behaviorData + ',backgroundColor:cc,borderWidth:2,borderColor:"#fff"}]},options:{responsive:true,plugins:{legend:{position:"right",labels:{boxWidth:12,padding:8,font:{size:11}}}}}});' +
-      'new Chart(document.getElementById("c-activity"),{type:"bar",data:{labels:' + hourLabels + ',datasets:[{data:' + hourData + ',backgroundColor:"rgba(27,122,90,0.5)",borderRadius:{topLeft:3,topRight:3},borderSkipped:"bottom"}]},options:{responsive:true,plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{label:function(ctx){return ctx.parsed.y+" obs";},title:function(i){return "Hour: "+i[0].label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
-      'new Chart(document.getElementById("c-timeline"),{type:"line",data:{labels:' + tlLabels + ',datasets:[{data:' + tlData + ',borderColor:"#1B7A5A",backgroundColor:"rgba(27,122,90,0.1)",borderWidth:2,fill:true,tension:0.3,pointRadius:' + (timelineDates.length > 30 ? 0 : 4) + ',pointHoverRadius:7,pointHoverBorderWidth:2}]},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:false},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].label},label:function(ctx){return ctx.parsed.y+" observations";}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,maxTicksLimit:10},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false}}}}});' +
-      (spActNames.length ? 'new Chart(document.getElementById("c-sp-activity"),{type:"line",data:{labels:' + hourLabels + ',datasets:' + JSON.stringify(spActNames.map(function (sp, i) { return { label: sp, data: spActData[sp], borderColor: chartColors[i % chartColors.length], backgroundColor: 'transparent', borderWidth: 2.5, fill: false, tension: 0.3, pointRadius: 3, pointHoverRadius: 7, pointHoverBorderWidth: 2 }; })) + '},options:{responsive:true,interaction:{mode:"nearest",intersect:true},plugins:{legend:{display:true,position:"top",labels:{boxWidth:12,padding:8,font:{size:11}}},tooltip:{displayColors:false,callbacks:{title:function(items){return items[0].dataset.label},label:function(ctx){return ctx.parsed.y+" detections at "+ctx.label;}}}},scales:{x:{grid:{display:false},ticks:{maxRotation:0,callback:function(v,i){return i%3===0?this.getLabelForValue(i):""}},border:{display:false}},y:{grid:{drawBorder:false},beginAtZero:true,border:{display:false},title:{display:true,text:"Detections"}}}}});' : '') +
-      analyticsChartJs +
-      '}' +
-      'window.addEventListener("load",function(){setTimeout(function(){document.querySelectorAll(".chart-wrap canvas").forEach(function(c){try{var i=new Image();i.className="p-img";i.src=c.toDataURL();c.parentNode.insertBefore(i,c.nextSibling);}catch(e){}});},1500);});' +
-      '<\/script></body></html>';
+  function saveBlob(blob, name) {
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
   }
 
-  function validateReport(html) {
-    if (html.length < 50000) return 'Report unexpectedly small — data may be missing';
-    if (html.indexOf('resource not found') !== -1) return 'Chart library not properly inlined';
-    if (html.indexOf('new Chart(') === -1) return 'Chart initialization code missing';
-    return null;
-  }
+  function fileBase() { return 'SnapWild_' + state.currentProject.replace(/[^a-zA-Z0-9]+/g, '_'); }
 
   function generateHTMLReport() {
-    var obs = getFilteredObservations();
-    if (!obs.length) {
-      toast('No data for the selected period', 'error');
-      return;
-    }
-    var periodLabel = getReportPeriodLabel();
-    var suffix = reportPeriod === 'all' ? '' : '_' + periodLabel.replace(/\s+/g, '_');
-    var filename = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + suffix + '.html';
+    var rows = getPeriodRows();
+    if (!getFilteredObservations().length) { toast('No data for the selected period', 'error'); return; }
+    var label = getReportPeriodLabel(), btn = document.getElementById('download-report-btn'), html0 = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Preparing report…';
+    var ids = rows.filter(function (o) { return o.featured && o.mediaLink; }).slice(-12).map(function (o) { return SnapReport.driveId(o.mediaLink); }).filter(Boolean);
+    Promise.all([getChartJsSource(), getThumbs(ids).catch(function () { return {}; })]).then(function (r) {
+      if (!r[0]) toast('Charts in this report will need internet to display', 'error');
+      var html = SnapReport.build(rows, state.currentProject, currentAnalysis(), {
+        periodLabel: label, generated: today(), chartJs: r[0], chartUrls: CHART_JS_URLS.slice(1), thumbs: r[1]
+      });
+      saveBlob(new Blob([html], { type: 'text/html' }), fileBase() + (reportPeriod === 'all' ? '' : '_' + label.replace(/\s+/g, '_')) + '.html');
+      toast('Report downloaded', 'success');
+    }).catch(function (e) { toast('Report failed: ' + e.message, 'error'); })
+      .finally(function () { btn.disabled = false; btn.innerHTML = html0; });
+  }
 
-    var dlBtn = document.getElementById('download-report-btn');
-    var dlLabel = dlBtn ? dlBtn.innerHTML : '';
-    if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = 'Preparing report…'; }
+  function exportHistory() {
+    var p = getPeriod();
+    var h = SnapStats.detectionHistory(getPeriodRows(), state.deployments, { from: p.from, to: p.to, today: today(), occasionDays: 7 });
+    if (!h) { toast('Add camera deployments first: a detection history needs to know when each camera was running', 'error'); return; }
+    saveBlob(SnapExport.zip([{ name: 'detection_history_7day.csv', text: SnapExport.csv(h.history) }, { name: 'effort_days.csv', text: SnapExport.csv(h.effort) }]), fileBase() + '_detection_history.zip');
+  }
 
-    getChartJsSource().then(function (chartJsSrc) {
-      if (dlBtn) { dlBtn.disabled = false; dlBtn.innerHTML = dlLabel; }
-      if (!chartJsSrc) toast('Chart library unavailable offline — charts in this report will need internet to display', 'error');
-      var html = buildReportHtml(obs, state.currentProject, periodLabel, chartJsSrc);
-      var reportWarn = validateReport(html);
-      if (reportWarn) toast('⚠️ Report issue: ' + reportWarn, 'error');
-      var blob = new Blob([html], { type: 'text/html' });
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      toast('Report downloaded!', 'success');
-    });
+  function exportCamtrapDp() {
+    var out = SnapExport.camtrapDp(getPeriodRows(), state.deployments, state.species, state.currentProject, -new Date().getTimezoneOffset());
+    if (!out) { toast('Camtrap DP needs at least one deployment with coordinates, a start date and an end date', 'error'); return; }
+    if (!confirm('This file contains exact camera coordinates. Do not publish it if it covers sensitive species.\n\n' + (out.left ? out.left + ' record(s) are left out because their camera has no coordinates, has no end date, or they have no time.\n\n' : '') + 'Continue?')) return;
+    saveBlob(SnapExport.zip(out.files), fileBase() + '_camtrap-dp.zip');
   }
 
   // ===== Email Modal =====
@@ -2705,7 +1873,10 @@
     }
     var modal = document.getElementById('email-modal');
     modal.hidden = false;
-    fetchEmailList();
+    emailList = [];
+    renderEmailList();
+    populateScheduleDays('monthly', null);
+    populateScheduleDays('yearly', 1);
     loadScheduleConfig();
 
     document.getElementById('close-email-modal').onclick = function () { modal.hidden = true; };
@@ -2717,9 +1888,6 @@
     document.getElementById('send-report-btn').onclick = sendReport;
     document.getElementById('save-schedule-btn').onclick = saveScheduleConfig;
 
-    // Populate day dropdowns correctly
-    populateScheduleDays('monthly', null);
-    populateScheduleDays('yearly', parseInt(document.getElementById('sched-yearly-month').value));
     document.getElementById('sched-yearly-month').onchange = function () {
       var currentDay = parseInt(document.getElementById('sched-yearly-day').value) || 1;
       populateScheduleDays('yearly', parseInt(this.value), currentDay);
@@ -2744,8 +1912,8 @@
     var sel = document.getElementById('sched-' + type + '-day');
     if (!sel) return;
     var maxDay = type === 'monthly'
-      ? 28  // monthly: cap at 28 so the schedule fires every month without skipping
-      : daysInMonth(month || 1, new Date().getFullYear());
+      ? 31 // shorter months send on their last day
+      : daysInMonth(month || 1, 2000);
     var prev = keepDay || parseInt(sel.value) || 1;
     sel.innerHTML = '';
     for (var d = 1; d <= maxDay; d++) {
@@ -2758,117 +1926,49 @@
   }
 
   function loadScheduleConfig() {
-    if (!state.scriptUrl || !state.currentProject) return;
-    fetch(state.scriptUrl + '?action=getSchedule&project=' + encodeURIComponent(state.currentProject))
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status !== 'success') return;
-        var schedules = result.schedules || {};
-        ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-          var sched = schedules[type];
-          var chk = document.getElementById('sched-' + type + '-check');
-          var fields = document.getElementById('sched-' + type + '-fields');
-          if (sched) {
-            chk.checked = true;
-            fields.classList.add('active');
-            var hh = String(sched.hour || 8).padStart(2, '0');
-            var mm = String(sched.minute || 0).padStart(2, '0');
-            document.getElementById('sched-' + type + '-time').value = hh + ':' + mm;
-            if (type === 'weekly') {
-              var wdEl = document.getElementById('sched-weekly-day');
-              if (wdEl) wdEl.value = sched.dayOfWeek !== undefined ? sched.dayOfWeek : 1;
-            } else {
-              var dayEl = document.getElementById('sched-' + type + '-day');
-              if (dayEl) dayEl.value = sched.dayOfMonth || 1;
-            }
-            if (type === 'yearly') {
-              var monEl = document.getElementById('sched-yearly-month');
-              if (monEl) {
-                monEl.value = sched.month || 1;
-                populateScheduleDays('yearly', parseInt(monEl.value), sched.dayOfMonth || 1);
-              }
-            }
-          } else {
-            chk.checked = false;
-            fields.classList.remove('active');
-          }
-        });
-      })
-      .catch(function () {});
+    var save = document.getElementById('save-schedule-btn');
+    save.disabled = true;
+    return api('getEmailSettings', { project: state.currentProject }).then(function (r) {
+      emailList = r.emails;
+      renderEmailList();
+      showSchedules(r.schedules);
+      save.disabled = false;
+    }).catch(function (e) {
+      toast('Could not load the email settings: ' + e.message, 'error');
+    });
+  }
+
+  function showSchedules(schedules) {
+    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
+      var s = schedules[type];
+      document.getElementById('sched-' + type + '-check').checked = !!s;
+      document.getElementById('sched-' + type + '-fields').classList.toggle('active', !!s);
+      if (!s) return;
+      document.getElementById('sched-' + type + '-time').value = String(s.hour).padStart(2, '0') + ':' + String(s.minute).padStart(2, '0');
+      if (type === 'weekly') document.getElementById('sched-weekly-day').value = s.dayOfWeek;
+      else {
+        if (type === 'yearly') document.getElementById('sched-yearly-month').value = s.month;
+        populateScheduleDays(type, s.month, s.dayOfMonth);
+      }
+    });
   }
 
   function saveScheduleConfig() {
-    var btn = document.getElementById('save-schedule-btn');
-    btn.querySelector('.btn-text').hidden = true;
-    btn.querySelector('.btn-loading').hidden = false;
-    btn.disabled = true;
-
-    var tasks = [];
-    var emailsCsv = emailList.join(', ');
-
+    var btn = document.getElementById('save-schedule-btn'), out = {};
     ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-      var chk = document.getElementById('sched-' + type + '-check');
-      var timeVal = document.getElementById('sched-' + type + '-time').value || '08:00';
-      var parts = timeVal.split(':');
-      var hour = parseInt(parts[0]) || 8;
-      var minute = parseInt(parts[1]) || 0;
-
-      if (chk.checked) {
-        var payload = {
-          action: 'setupSchedule',
-          project: state.currentProject,
-          type: type,
-          hour: hour,
-          minute: minute,
-          emails: emailsCsv
-        };
-        if (type === 'weekly') {
-          payload.dayOfWeek = parseInt(document.getElementById('sched-weekly-day').value);
-        } else {
-          payload.dayOfMonth = parseInt((document.getElementById('sched-' + type + '-day') || {}).value) || 1;
-        }
-        if (type === 'yearly') {
-          payload.month = parseInt(document.getElementById('sched-yearly-month').value) || 1;
-        }
-        tasks.push(fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(payload) }).then(function (r) { return r.json(); }));
-      } else {
-        tasks.push(fetch(state.scriptUrl, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'removeSchedule', project: state.currentProject, type: type })
-        }).then(function (r) { return r.json(); }));
-      }
+      if (!document.getElementById('sched-' + type + '-check').checked) return;
+      var t = (document.getElementById('sched-' + type + '-time').value || '08:00').split(':');
+      out[type] = { hour: +t[0], minute: +t[1] };
+      if (type === 'weekly') out[type].dayOfWeek = +document.getElementById('sched-weekly-day').value;
+      else out[type].dayOfMonth = +document.getElementById('sched-' + type + '-day').value;
+      if (type === 'yearly') out[type].month = +document.getElementById('sched-yearly-month').value;
     });
-
-    Promise.all(tasks)
-      .then(function (results) {
-        var errors = results.filter(function (r) { return r.status === 'error'; });
-        if (errors.length) {
-          toast('Schedule save failed: ' + errors[0].message, 'error');
-        } else {
-          toast('Schedule saved — reports will be sent automatically', 'success');
-        }
-      })
-      .catch(function (err) { toast('Save failed: ' + err.message, 'error'); })
-      .finally(function () {
-        btn.querySelector('.btn-text').hidden = false;
-        btn.querySelector('.btn-loading').hidden = true;
-        btn.disabled = false;
-      });
-  }
-
-  function fetchEmailList() {
-    if (!state.scriptUrl || !state.currentProject) return;
-    fetch(state.scriptUrl + '?action=config&project=' + encodeURIComponent(state.currentProject) + '&key=emailList')
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'success' && result.value) {
-          emailList = result.value.split(',').map(function (e) { return e.trim(); }).filter(Boolean);
-        } else {
-          emailList = [];
-        }
-        renderEmailList();
-      })
-      .catch(function () { emailList = []; renderEmailList(); });
+    if (Object.keys(out).length && !emailList.length) { toast('Add at least one recipient first', 'error'); return; }
+    btn.disabled = true;
+    emailSaved.then(function () { return api('saveSchedules', { project: state.currentProject, schedules: out }); })
+      .then(function (r) { showSchedules(r.schedules); toast('Schedule saved', 'success'); })
+      .catch(function (e) { toast('Schedule not saved: ' + e.message, 'error'); })
+      .finally(function () { btn.disabled = false; });
   }
 
   function renderEmailList() {
@@ -2910,21 +2010,13 @@
     saveEmailList();
   }
 
+  var emailSaved = Promise.resolve();
+
   function saveEmailList() {
-    if (!state.scriptUrl || !state.currentProject) return;
-    var csv = emailList.join(',');
-    // Save to _config for manual sends
-    fetch(state.scriptUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'saveConfig', project: state.currentProject, key: 'emailList', value: csv })
-    }).catch(function () {});
-    // Sync to AUTO EMAILS sheet so scheduled sends stay up to date
-    fetch(state.scriptUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'saveAutoEmails', project: state.currentProject, emails: csv })
-    }).catch(function () {});
+    emailSaved = api('saveEmailList', { project: state.currentProject, emails: emailList }).catch(function (e) {
+      toast('Recipients not saved: ' + e.message, 'error');
+      loadScheduleConfig();
+    });
   }
 
   // ===== Ripple Effect =====
@@ -2968,7 +2060,7 @@
 
   function renderGalleryView() {
     if (!state.dataFetched) {
-      fetchData().then(function () { renderGalleryView(); });
+      reload(function () { if (state.dataFetched) renderGalleryView(); });
       return;
     }
 
@@ -3039,14 +2131,11 @@
     }
 
     var html = mediaObs.map(function (o, i) {
-      var url = o.mediaLink;
-      var thumb = getThumbnailUrl(url);
-      var isVideo = isVideoUrl(url);
-      var imgSrc = thumb || 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect width="120" height="90" fill="%23e5e5e5"/><text x="60" y="50" text-anchor="middle" fill="%23999" font-size="12">No preview</text></svg>');
+      var isVideo = isVideoObs(o);
 
       return '<div class="media-tile" data-gallery-index="' + i + '">' +
-        '<img class="media-tile-thumb" src="' + escapeHtml(imgSrc) + '" alt="' + escapeHtml(o.species) + '" loading="lazy" onerror="this.src=\'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect width="120" height="90" fill="%23e5e5e5"/><text x="60" y="50" text-anchor="middle" fill="%23999" font-size="12">No preview</text></svg>') + '\'">' +
-        '<div class="media-tile-badge">' + escapeHtml(o.species) + '</div>' +
+        (thumbImg(o.mediaLink, 'media-tile-thumb', o.species) || '<div class="media-tile-thumb no-preview"></div>') +
+        '<div class="media-tile-badge">' + (escapeHtml(o.species) || 'Unidentified') + '</div>' +
         (isVideo ? '<div class="media-tile-video-icon"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21"/></svg></div>' : '') +
         '<div class="media-tile-info">' +
           '<div class="media-tile-species">' + o.count + ' individual' + (o.count !== 1 ? 's' : '') + '</div>' +
@@ -3056,6 +2145,7 @@
     }).join('');
 
     grid.innerHTML = html;
+    watchThumbs(grid);
     staggerAnimate(grid.querySelectorAll('.media-tile'), 0.04);
 
     grid.onclick = function (e) {
@@ -3072,29 +2162,21 @@
 
     function render(i) {
       var o = items[i];
-      var url = o.mediaLink;
-      var isVideo = isVideoUrl(url);
-      var mediaHtml;
-
-      if (isVideo) {
-        mediaHtml = '<video class="lightbox-content" src="' + escapeHtml(url) + '" controls autoplay></video>';
-      } else {
-        var imgUrl = getThumbnailUrl(url) || url;
-        mediaHtml = '<img class="lightbox-content" src="' + escapeHtml(imgUrl) + '" alt="' + escapeHtml(o.species) + '">';
-      }
+      var mediaHtml = thumbImg(o.mediaLink, 'lightbox-content', o.species);
 
       overlay.innerHTML =
         '<button class="lightbox-close">&times;</button>' +
         (i > 0 ? '<button class="lightbox-nav lightbox-nav--prev"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg></button>' : '') +
         (i < items.length - 1 ? '<button class="lightbox-nav lightbox-nav--next"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></button>' : '') +
         mediaHtml +
-        '<div class="lightbox-info"><strong>' + escapeHtml(o.species) + '</strong><br><span>' + escapeHtml(formatDate(o.date)) + ' ' + escapeHtml(o.time) + ' &middot; ' + o.count + ' individual' + (o.count !== 1 ? 's' : '') + (o.behavior ? ' &middot; ' + escapeHtml(o.behavior) : '') + '</span></div>';
+        '<div class="lightbox-info"><strong>' + escapeHtml(o.species) + '</strong><br><span>' + escapeHtml(formatDate(o.date)) + ' ' + escapeHtml(o.time) + ' &middot; ' + o.count + ' individual' + (o.count !== 1 ? 's' : '') + (o.behavior ? ' &middot; ' + escapeHtml(o.behavior) : '') + '</span><br><a href="' + escapeHtml(SnapReport.safeUrl(o.mediaLink)) + '" target="_blank" rel="noopener">Open the full file in Drive</a></div>';
+      watchThumbs(overlay);
 
       overlay.querySelector('.lightbox-close').onclick = function () { overlay.remove(); };
       var prev = overlay.querySelector('.lightbox-nav--prev');
       var next = overlay.querySelector('.lightbox-nav--next');
-      if (prev) prev.onclick = function () { render(i - 1); };
-      if (next) next.onclick = function () { render(i + 1); };
+      if (prev) prev.onclick = function () { index = i - 1; render(index); };
+      if (next) next.onclick = function () { index = i + 1; render(index); };
     }
 
     render(index);
@@ -3112,14 +2194,8 @@
     document.addEventListener('keydown', keyHandler);
   }
 
-  // ===== Video Review =====
-  var reviewState = {
-    files: [],
-    currentIndex: 0,
-    processed: 0,
-    skipped: 0,
-    ocrWorker: null
-  };
+  var VIDEO_EXT_RE = /\.(mp4|avi|mov|mkv|webm|wmv|flv|m4v|3gp|ogv|mts|m2ts|ts|vob|mxf|rm|rmvb|asf|divx|xvid)$/i;
+  var IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng|sr2|orf|rw2|pef|x3f|3fr|iiq|fff|rwl|dcr|k25|kdc|mef|mos|mrw|nrw|ptx|raf|rwz|srf|srw)$/i;
 
   var mjpegState = {
     frames: [],
@@ -3244,81 +2320,6 @@
     if (btn) btn.innerHTML = '&#9654;';
   }
 
-  function handleMediaFiles(fileList) {
-    var allFiles = Array.from(fileList);
-    console.log('Total files selected:', allFiles.length, allFiles.slice(0, 5).map(function(f) { return f.name + ' (' + f.type + ')'; }));
-    reviewState.files = allFiles.filter(function (f) {
-      return VIDEO_EXT_RE.test(f.name) || IMAGE_EXT_RE.test(f.name) || /^(image|video)\//i.test(f.type);
-    }).sort(function (a, b) {
-      return a.name.localeCompare(b.name);
-    });
-    console.log('Matched media files:', reviewState.files.length);
-
-    if (!reviewState.files.length) {
-      toast('No media files found (' + allFiles.length + ' total files scanned)', 'error');
-      return;
-    }
-
-    reviewState.currentIndex = 0;
-    reviewState.processed = 0;
-    reviewState.skipped = 0;
-    reviewState.serialNumber = state.observations.length || 0;
-    document.getElementById('review-pick').hidden = true;
-    document.getElementById('review-player').hidden = false;
-    document.getElementById('review-summary').hidden = true;
-    document.getElementById('review-total').textContent = reviewState.files.length;
-    loadReviewVideo(0);
-    toast(reviewState.files.length + ' media file(s) found', 'success');
-  }
-
-  function setupVideoReview() {
-    document.getElementById('review-folder-input').addEventListener('change', function (e) {
-      handleMediaFiles(e.target.files);
-    });
-
-    var filesInput = document.getElementById('review-files-input');
-    if (filesInput) {
-      filesInput.addEventListener('change', function (e) {
-        handleMediaFiles(e.target.files);
-      });
-    }
-
-    document.getElementById('review-prev-btn').addEventListener('click', function () {
-      if (reviewState.currentIndex > 0) loadReviewVideo(reviewState.currentIndex - 1);
-    });
-
-    document.getElementById('review-next-btn').addEventListener('click', function () {
-      if (reviewState.currentIndex < reviewState.files.length - 1) loadReviewVideo(reviewState.currentIndex + 1);
-    });
-
-    document.getElementById('review-skip-btn').addEventListener('click', function () {
-      if (!confirm('Skip this file without saving?')) return;
-      reviewState.skipped++;
-      advanceReview();
-    });
-
-    document.getElementById('review-star-btn').addEventListener('click', function () {
-      this.classList.toggle('starred');
-    });
-
-    document.getElementById('review-save-btn').addEventListener('click', handleReviewSave);
-
-    document.getElementById('review-ocr-btn').addEventListener('click', function () {
-      extractTimestampFromVideo();
-    });
-
-    document.getElementById('review-done-btn').addEventListener('click', function () {
-      document.getElementById('review-pick').hidden = false;
-      document.getElementById('review-player').hidden = true;
-      document.getElementById('review-summary').hidden = true;
-      state.dataFetched = false;
-      showView('reports');
-    });
-  }
-
-  var VIDEO_EXT_RE = /\.(mp4|avi|mov|mkv|webm|wmv|flv|m4v|3gp|ogv|mts|m2ts|ts|vob|mxf|rm|rmvb|asf|divx|xvid)$/i;
-  var IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif|raw|cr2|nef|arw|dng|sr2|orf|rw2|pef|x3f|3fr|iiq|fff|rwl|dcr|k25|kdc|mef|mos|mrw|nrw|ptx|raf|rwz|srf|srw)$/i;
-
   function isVideoUrl(url) {
     if (!url) return false;
     var u = url.toLowerCase();
@@ -3330,559 +2331,605 @@
       || (file.type && /^image\//i.test(file.type));
   }
 
-  function loadReviewVideo(index) {
-    reviewState.currentIndex = index;
-    var file = reviewState.files[index];
-    var video = document.getElementById('review-video');
-    var img = document.getElementById('review-image');
-    var isImg = isImageFile(file);
+  // ===== Memory card review =====
+  var review = null;
+  var lastTag = null;
+  var AI_EMPTY_BELOW = 0.2;
 
-    if (video.src && video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
-    if (img.src && img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
-    cleanupMJPEG();
-    video.onerror = null;
+  function $(id) { return document.getElementById(id); }
 
-    var unsupportedEl = document.getElementById('review-unsupported');
-    if (!unsupportedEl) {
-      unsupportedEl = document.createElement('div');
-      unsupportedEl.id = 'review-unsupported';
-      unsupportedEl.style.cssText = 'display:none;background:var(--surface-alt,#1a2a24);border-radius:10px;padding:32px 24px;text-align:center;color:var(--text-secondary);';
-      unsupportedEl.innerHTML = '<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom:12px;opacity:0.5"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>' +
-        '<p style="font-size:14px;margin:0 0 4px"><strong id="review-unsupported-name"></strong></p>' +
-        '<p id="review-unsupported-msg" style="font-size:13px;margin:0;opacity:0.7"></p>';
-      var wrap = document.querySelector('.review-video-wrap');
-      if (wrap) wrap.appendChild(unsupportedEl);
-    }
-    unsupportedEl.style.display = 'none';
-
-    document.getElementById('review-media-type').textContent = isImg ? 'Image' : 'Video';
-
-    if (isImg) {
-      video.hidden = true;
-      img.hidden = false;
-      img.src = URL.createObjectURL(file);
-    } else {
-      img.hidden = true;
-      video.hidden = false;
-
-      var blobUrl = URL.createObjectURL(file);
-      video.src = blobUrl;
-
-      video.onerror = function () {
-        video.hidden = true;
-        URL.revokeObjectURL(blobUrl);
-        unsupportedEl.style.display = 'block';
-        document.getElementById('review-unsupported-name').textContent = 'Extracting frames from ' + file.name + '...';
-        document.getElementById('review-unsupported-msg').textContent = 'Please wait';
-
-        extractMJPEGFrames(file, function (frames) {
-          if (frames.length > 2) {
-            unsupportedEl.style.display = 'none';
-            showMJPEGPreview(frames);
-          } else {
-            document.getElementById('review-unsupported-name').textContent = file.name;
-            document.getElementById('review-unsupported-msg').innerHTML =
-              'This format cannot be previewed in the browser.<br>You can still tag and upload it.';
-          }
-        });
-      };
-
-      video.load();
-    }
-
-    document.getElementById('review-index').textContent = index + 1;
-    document.getElementById('review-filename').textContent = file.name;
-    var pct = ((index + 1) / reviewState.files.length * 100).toFixed(0);
-    document.getElementById('review-progress-fill').style.width = pct + '%';
-
-    document.getElementById('review-prev-btn').disabled = (index === 0);
-    document.getElementById('review-next-btn').disabled = (index === reviewState.files.length - 1);
-
-    document.getElementById('review-species').value = '';
-    document.getElementById('review-count').value = '1';
-    document.getElementById('review-behavior').value = '';
-    document.getElementById('review-notes').value = '';
-    document.getElementById('review-star-btn').classList.remove('starred');
-    var revCustom = document.getElementById('review-custom-fields-container');
-    if (revCustom) revCustom.querySelectorAll('input').forEach(function (i) { i.value = ''; });
-
-    var fileMod = new Date(file.lastModified);
-    document.getElementById('review-date').value = fileMod.getFullYear() + '-' +
-      String(fileMod.getMonth() + 1).padStart(2, '0') + '-' +
-      String(fileMod.getDate()).padStart(2, '0');
-    document.getElementById('review-time').value = String(fileMod.getHours()).padStart(2, '0') + ':' +
-      String(fileMod.getMinutes()).padStart(2, '0');
-
-    if (!isImg) {
-      video.addEventListener('loadeddata', function onLoaded() {
-        video.removeEventListener('loadeddata', onLoaded);
-        extractTimestampFromVideo();
-      });
-    }
+  function showReviewStep(step) {
+    ['pick', 'setup', 'player', 'summary'].forEach(function (s) { $('review-' + s).hidden = s !== step; });
   }
 
-  function extractTimestampFromVideo() {
-    var video = document.getElementById('review-video');
-    if (video.readyState < 2) return;
+  function setupVideoReview() {
+    ['review-folder-input', 'review-files-input'].forEach(function (id) {
+      $(id).addEventListener('change', function (e) {
+        var files = Array.from(e.target.files);
+        e.target.value = '';
+        openCard(files);
+      });
+    });
+    ['review-gap', 'clock-camera', 'clock-actual', 'review-station', 'review-date-order'].forEach(function (id) { $(id).addEventListener('change', describeCard); });
+    $('review-station').addEventListener('change', function () {
+      var d = chosenDeployment();
+      if (d) $('review-date-order').value = d.dateFormat || 'auto';
+      $('review-other-station').hidden = !!d;
+    });
+    $('review-ai-input').addEventListener('change', function (e) {
+      var f = e.target.files[0];
+      if (!f) return;
+      f.text().then(function (t) {
+        var match = SnapImport.readAiResults(JSON.parse(t));
+        var n = 0;
+        review.items.forEach(function (it) { it.ai = match(it.file); if (it.ai) n++; });
+        toast('AI results matched to ' + n + ' of ' + review.items.length + ' files', n ? 'success' : 'error');
+        describeCard();
+      }).catch(function (err) { toast('Could not read the AI file: ' + err.message, 'error'); });
+    });
+    $('review-start').addEventListener('click', startReview);
+    $('review-cancel').addEventListener('click', function () { review = null; showReviewStep('pick'); });
+    $('review-prev-btn').addEventListener('click', function () { showEvent(review.index - 1); });
+    $('review-next-btn').addEventListener('click', function () { showEvent(review.index + 1); });
+    $('review-save-btn').addEventListener('click', function () { saveEvent('animal'); });
+    $('review-empty-btn').addEventListener('click', function () { saveEvent('empty'); });
+    $('review-human-btn').addEventListener('click', function () { saveEvent('human'); });
+    $('review-unknown-btn').addEventListener('click', function () { saveEvent('unidentified'); });
+    $('review-same-btn').addEventListener('click', repeatLast);
+    $('review-ai-empty-btn').addEventListener('click', acceptAiEmpty);
+    $('review-finish-btn').addEventListener('click', finishReview);
+    $('review-star-btn').addEventListener('click', function () { this.classList.toggle('starred'); });
+    $('review-ocr-btn').addEventListener('click', function () { readOverlay(true); });
+    $('review-behavior').addEventListener('change', function () { $('review-feeding-group').hidden = this.value !== 'Feeding'; });
+    ['review-date', 'review-time'].forEach(function (id) { $(id).addEventListener('input', function () { review.timeEdited = true; showTimeSource('entered by hand'); }); });
+    $('review-strip').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (b) showFile(+b.dataset.i);
+    });
+    $('review-quick').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (b) { $('review-species').value = b.dataset.species; }
+    });
+    $('review-done-btn').addEventListener('click', function () { showReviewStep('pick'); showView('reports'); });
+    $('review-again-btn').addEventListener('click', function () { showReviewStep('pick'); });
+    document.addEventListener('keydown', reviewKeys);
+    window.addEventListener('beforeunload', function (e) { if (review && review.started && remainingEvents().length) e.preventDefault(); });
+  }
 
-    var statusEl = document.getElementById('review-ocr-status');
-    statusEl.hidden = false;
-
-    var canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    var ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0);
-
-    var bottomH = Math.floor(video.videoHeight * 0.15);
-    var cropCanvas = document.createElement('canvas');
-    cropCanvas.width = video.videoWidth;
-    cropCanvas.height = bottomH;
-    var cropCtx = cropCanvas.getContext('2d');
-    cropCtx.drawImage(canvas, 0, video.videoHeight - bottomH, video.videoWidth, bottomH, 0, 0, video.videoWidth, bottomH);
-
-    cropCtx.filter = 'contrast(2) brightness(1.5)';
-    cropCtx.drawImage(cropCanvas, 0, 0);
-
-    if (typeof Tesseract === 'undefined') {
-      var script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-      script.onload = function () {
-        Tesseract.recognize(cropCanvas.toDataURL(), 'eng', {
-          logger: function () {}
-        }).then(function (result) {
-          statusEl.hidden = true;
-          var text = result.data.text || '';
-          parseTimestampFromOCR(text);
-        }).catch(function () {
-          statusEl.hidden = true;
-        });
-      };
-      script.onerror = function () { statusEl.hidden = true; };
-      document.head.appendChild(script);
+  function reviewKeys(e) {
+    if (state.currentView !== 'review' || $('review-player').hidden || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('.modal-overlay:not([hidden])')) return;
+    var tag = e.target.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+      if ((e.key === 'Enter' && tag === 'INPUT') || e.key === 'Escape') { e.preventDefault(); e.target.blur(); }
       return;
     }
-
-    Tesseract.recognize(cropCanvas.toDataURL(), 'eng', {
-      logger: function () {}
-    }).then(function (result) {
-      statusEl.hidden = true;
-      var text = result.data.text || '';
-      parseTimestampFromOCR(text);
-    }).catch(function () {
-      statusEl.hidden = true;
-    });
+    if (e.repeat) return;
+    var k = e.key.toLowerCase(), quick = $('review-quick').querySelectorAll('button');
+    var run = {
+      enter: function () { saveEvent('animal'); }, e: function () { saveEvent('empty'); }, h: function () { saveEvent('human'); }, u: function () { saveEvent('unidentified'); },
+      s: repeatLast, arrowleft: function () { showEvent(review.index - 1); }, arrowright: function () { showEvent(review.index + 1); }, t: function () { $('review-species').focus(); }
+    }[k] || (/^[1-9]$/.test(k) && quick[+k - 1] ? function () { $('review-species').value = quick[+k - 1].dataset.species; } : null);
+    if (run) { e.preventDefault(); run(); }
   }
 
-  function parseTimestampFromOCR(text) {
-    text = text.replace(/[|lI]/g, '1').replace(/[oO]/g, '0').replace(/\n/g, ' ');
-
-    var datePatterns = [
-      /(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})/,
-      /(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})/,
-      /(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2})/
-    ];
-
-    var timePattern = /(\d{1,2}):(\d{2})(?::(\d{2}))?/;
-
-    for (var i = 0; i < datePatterns.length; i++) {
-      var dm = text.match(datePatterns[i]);
-      if (dm) {
-        var y, m, d;
-        if (i === 0) { y = dm[1]; m = dm[2]; d = dm[3]; }
-        else { d = dm[1]; m = dm[2]; y = dm[3]; }
-        if (y.length === 2) y = '20' + y;
-        y = parseInt(y); m = parseInt(m); d = parseInt(d);
-        if (y >= 2020 && y <= 2030 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-          document.getElementById('review-date').value = y + '-' +
-            String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
-          break;
-        }
-      }
-    }
-
-    var tm = text.match(timePattern);
-    if (tm) {
-      var h = parseInt(tm[1]);
-      var min = parseInt(tm[2]);
-      if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
-        document.getElementById('review-time').value =
-          String(h).padStart(2, '0') + ':' + String(min).padStart(2, '0');
-      }
-    }
-  }
-
-  function buildRenamedFileName(date, location, serial, originalName) {
-    var ext = originalName.lastIndexOf('.') > -1
-      ? originalName.substring(originalName.lastIndexOf('.')).toLowerCase()
-      : '';
-    var safeName = function (s) {
-      return s.replace(/[^a-zA-Z0-9.]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-    };
-    var dateClean = date.replace(/-/g, '');
-    var locClean = safeName(location || 'Unknown');
-    var serialStr = String(serial).padStart(4, '0');
-    return dateClean + '_' + locClean + '_' + serialStr + ext;
-  }
-
-  var uploadQueue = { pending: 0, done: 0, failed: 0 };
-
-  function updateUploadStatus() {
-    var el = document.getElementById('upload-queue-status');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'upload-queue-status';
-      el.style.cssText = 'position:fixed;bottom:16px;right:16px;background:var(--surface,#1a2a24);border:1px solid var(--border-subtle,#2a3a34);border-radius:10px;padding:10px 16px;font-size:13px;color:var(--text-secondary,#aaa);z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.3)';
-      document.body.appendChild(el);
-    }
-    if (uploadQueue.pending > 0) {
-      el.style.display = 'block';
-      el.innerHTML = '<span class="spinner-sm" style="margin-right:6px"></span>Uploading ' + uploadQueue.pending + ' file' + (uploadQueue.pending > 1 ? 's' : '') + '...' +
-        (uploadQueue.done ? ' <span style="color:var(--accent,#4a7)">✓ ' + uploadQueue.done + ' done</span>' : '') +
-        (uploadQueue.failed ? ' <span style="color:#e55">✗ ' + uploadQueue.failed + ' failed</span>' : '');
-    } else if (uploadQueue.done > 0 || uploadQueue.failed > 0) {
-      el.style.display = 'block';
-      el.innerHTML = (uploadQueue.done ? '<span style="color:var(--accent,#4a7)">✓ ' + uploadQueue.done + ' uploaded</span>' : '') +
-        (uploadQueue.failed ? ' <span style="color:#e55">✗ ' + uploadQueue.failed + ' failed</span>' : '');
-      setTimeout(function () { el.style.display = 'none'; uploadQueue.done = 0; uploadQueue.failed = 0; }, 5000);
-    } else {
-      el.style.display = 'none';
-    }
-  }
-
-  var LARGE_FILE_THRESHOLD = 45 * 1024 * 1024; // 45MB: use direct Drive upload above this
-  var CHUNK_SIZE = 5 * 1024 * 1024; // 5MB chunks (must be multiple of 256KB)
-
-  function backgroundUpload(file, payload, renamedFileName) {
-    uploadQueue.pending++;
-    updateUploadStatus();
-
-    if (file.size > LARGE_FILE_THRESHOLD) {
-      backgroundUploadLarge(file, payload, renamedFileName);
-    } else {
-      backgroundUploadSmall(file, payload, renamedFileName);
-    }
-  }
-
-  function backgroundUploadSmall(file, payload, renamedFileName) {
-    var reader = new FileReader();
-    reader.onload = function () {
-      payload.fileData = reader.result.split(',')[1];
-      fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(payload) })
-        .then(function (res) { return res.json(); })
-        .then(function (result) {
-          if (result.status === 'error') throw new Error(result.message);
-          toast('Uploaded ' + renamedFileName, 'success');
-          uploadQueue.done++;
-          state.dataFetched = false;
-        })
-        .catch(function (err) {
-          toast('Upload failed: ' + renamedFileName + ' — ' + err.message, 'error');
-          uploadQueue.failed++;
-        })
-        .finally(function () { uploadQueue.pending--; updateUploadStatus(); });
-    };
-    reader.onerror = function () {
-      toast('Could not read ' + file.name, 'error');
-      uploadQueue.pending--;
-      uploadQueue.failed++;
-      updateUploadStatus();
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function backgroundUploadLarge(file, payload, renamedFileName) {
-    var initPayload = {
-      action: 'initUpload',
-      project: payload.project,
-      date: payload.date,
-      species: payload.species,
-      mimeType: payload.mimeType
-    };
-
-    fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(initPayload) })
-      .then(function (res) { return res.json(); })
-      .then(function (init) {
-        if (init.status === 'error') throw new Error(init.message);
-        return startResumableUpload(file, renamedFileName, payload.mimeType, init.folderId, init.token);
-      })
-      .then(function (fileId) {
-        var finalPayload = {
-          action: 'finalizeUpload',
-          fileId: fileId,
-          project: payload.project,
-          date: payload.date,
-          time: payload.time,
-          species: payload.species,
-          count: payload.count,
-          behavior: payload.behavior,
-          locationName: payload.locationName,
-          latitude: payload.latitude || '',
-          longitude: payload.longitude || '',
-          notes: payload.notes,
-          featured: payload.featured,
-          customFields: payload.customFields
-        };
-        return fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(finalPayload) });
-      })
-      .then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'error') throw new Error(result.message);
-        toast('Uploaded ' + renamedFileName, 'success');
-        uploadQueue.done++;
-        state.dataFetched = false;
-      })
-      .catch(function (err) {
-        toast('Upload failed: ' + renamedFileName + ' — ' + err.message, 'error');
-        uploadQueue.failed++;
-      })
-      .finally(function () { uploadQueue.pending--; updateUploadStatus(); });
-  }
-
-  function startResumableUpload(file, fileName, mimeType, folderId, token) {
-    var metadata = { name: fileName, parents: [folderId] };
-    return fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + token,
-        'Content-Type': 'application/json',
-        'X-Upload-Content-Type': mimeType,
-        'X-Upload-Content-Length': file.size
-      },
-      body: JSON.stringify(metadata)
-    }).then(function (res) {
-      if (!res.ok) throw new Error('Could not start upload session');
-      var uploadUrl = res.headers.get('Location');
-      if (!uploadUrl) throw new Error('No upload URL returned');
-      return uploadChunks(file, uploadUrl, mimeType, 0);
-    });
-  }
-
-  function uploadChunks(file, uploadUrl, mimeType, start) {
-    var end = Math.min(start + CHUNK_SIZE, file.size) - 1;
-    var chunk = file.slice(start, end + 1);
-
-    return fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Range': 'bytes ' + start + '-' + end + '/' + file.size,
-        'Content-Type': mimeType
-      },
-      body: chunk
-    }).then(function (res) {
-      if (res.status === 308) {
-        return uploadChunks(file, uploadUrl, mimeType, end + 1);
-      } else if (res.ok) {
-        return res.json().then(function (data) { return data.id; });
-      } else {
-        return res.text().then(function (t) { throw new Error('Chunk upload failed: ' + t); });
-      }
-    });
-  }
-
-  function handleReviewSave() {
-    var species = document.getElementById('review-species').value.trim();
-    var dateVal = document.getElementById('review-date').value;
-    var timeVal = document.getElementById('review-time').value;
-    var locationVal = document.getElementById('review-location').value.trim();
-
-    if (!species) { toast('Please enter a species name', 'error'); return; }
-    if (!dateVal) { toast('Please enter a date', 'error'); return; }
-    if (!locationVal) { toast('Please enter a location', 'error'); return; }
-    if (!state.currentProject) { toast('No project selected', 'error'); return; }
-
-    var file = reviewState.files[reviewState.currentIndex];
-
-    reviewState.serialNumber = (reviewState.serialNumber || 0) + 1;
-    var renamedFileName = buildRenamedFileName(dateVal, locationVal, reviewState.serialNumber, file.name);
-
-    var customFieldData = {};
-    var reviewContainer = document.getElementById('review-custom-fields-container');
-    if (reviewContainer) {
-      reviewContainer.querySelectorAll('[data-custom-field]').forEach(function (input) {
-        customFieldData[input.getAttribute('data-custom-field')] = input.value.trim();
+  // ----- Card set-up -----
+  function openCard(all) {
+    if (!state.currentProject) { toast('Choose a project first', 'error'); return; }
+    var files = all.filter(function (f) { return VIDEO_EXT_RE.test(f.name) || IMAGE_EXT_RE.test(f.name) || /^(image|video)\//i.test(f.type); });
+    if (!files.length) { toast('No photos or videos found among ' + all.length + ' file(s)', 'error'); return; }
+    review = { items: [], started: false };
+    var mine = review;
+    showReviewStep('setup');
+    $('review-start').disabled = true;
+    $('review-ai-input').value = '';
+    $('clock-camera').value = ''; $('clock-actual').value = '';
+    fillStations();
+    var ready = state.dataFetched ? Promise.resolve() : fetchData();
+    // Without the project's records, files already imported could not be recognised.
+    Promise.all([ready, queue.all(), SnapImport.scanFiles(files, function (n, total) { if (review === mine) $('review-setup-info').textContent = 'Reading file ' + n + ' of ' + total + '…'; })]).then(function (r) {
+      if (review !== mine) return;
+      var have = {}, twice = 0;
+      state.observations.forEach(function (o) { if (o.fileKey) have[o.fileKey] = true; });
+      r[1].forEach(function (q) { if (q.project === state.currentProject) have[q.entry.fileKey] = true; });
+      review.items = r[2].items.filter(function (it) {
+        if (have[it.key]) { twice++; return false; }
+        return (have[it.key] = true);
       });
+      review.duplicates = twice;
+      review.unreadable = r[2].failed;
+      describeCard();
+    }).catch(function (err) {
+      if (review !== mine) return;
+      $('review-setup-info').textContent = 'The card could not be checked against this project: ' + err.message + '. Connect to the internet and choose the card again.';
+    });
+  }
+
+  function fillStations() {
+    var sel = $('review-station'), list = state.deployments.slice().sort(function (a, b) { return a.station.localeCompare(b.station) || b.start.localeCompare(a.start); });
+    sel.innerHTML = '<option value="">Other location (no camera record)</option>' + list.map(function (d) {
+      return '<option value="' + escapeHtml(d.id) + '">' + escapeHtml(d.station + ', from ' + formatDate(d.start) + (d.end ? ' to ' + formatDate(d.end) : '')) + '</option>';
+    }).join('');
+    if (list.length) sel.value = list[0].id;
+    $('review-other-station').hidden = !!list.length;
+    $('review-date-order').value = list.length ? list[0].dateFormat || 'auto' : 'auto';
+  }
+
+  function chosenDeployment() { return state.deployments.filter(function (d) { return d.id === $('review-station').value; })[0] || null; }
+
+  function clockShift() {
+    var a = $('clock-camera').value, b = $('clock-actual').value;
+    return a && b ? new Date(b + 'Z') - new Date(a + 'Z') : 0;
+  }
+
+  function applyClock(it) {
+    var st = SnapImport.shiftStamp(it.original, clockShift());
+    it.date = st.date;
+    it.time = st.time;
+  }
+
+  function odd(it) {
+    var d = chosenDeployment();
+    if (!it.date) return 'no date';
+    if (it.date > today()) return 'in the future';
+    if (it.date < '2005-01-01') return 'camera clock was probably reset';
+    if (d && (it.date < d.start || (d.end && it.date > d.end))) return 'outside the deployment dates';
+    return '';
+  }
+
+  function describeCard() {
+    if (!review || review.started) return;
+    review.items.forEach(applyClock);
+    var n = review.items.length, guess = review.items.filter(function (i) { return i.source === 'file date'; }).length, strange = review.items.filter(odd).length;
+    var ai = review.items.filter(function (i) { return i.ai; }).length;
+    review.events = SnapImport.groupBursts(review.items, +$('review-gap').value);
+    var lines = ['<strong>' + n + ' new file(s)</strong> in ' + review.events.length + ' event(s).'];
+    if (review.duplicates) lines.push(review.duplicates + ' already imported or repeated, so left out.');
+    if (review.unreadable && review.unreadable.length) lines.push(review.unreadable.length + ' could not be read: ' + escapeHtml(review.unreadable.slice(0, 3).join(', ')) + '.');
+    if (guess) lines.push(guess + ' have no camera time inside the file. Their time comes from the file date, so check it while reviewing.');
+    if (strange) lines.push('<span class="queue-failed">' + strange + ' have a doubtful date (for example ' + escapeHtml(odd(review.items.filter(odd)[0])) + '). Check the camera clock and the chosen camera.</span>');
+    if (ai) lines.push('AI results loaded for ' + ai + ' file(s).');
+    $('review-setup-info').innerHTML = lines.join('<br>');
+    $('review-start').disabled = !n;
+  }
+
+  function startReview() {
+    var d = chosenDeployment(), other = $('review-location').value.trim();
+    if (!d && !other) { toast('Enter a location', 'error'); return; }
+    describeCard();
+    review.deployment = d;
+    review.location = d ? d.station : other;
+    review.order = $('review-date-order').value;
+    review.shift = clockShift();
+    review.counts = { animal: 0, empty: 0, human: 0, unidentified: 0 };
+    review.ai = { files: 0, agreed: 0, missedAnimals: 0, falseAlarms: 0 };
+    review.startedAt = Date.now();
+    review.started = true;
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    showReviewStep('player');
+    var hasAi = review.items.some(isAiEmpty);
+    $('review-ai-empty-btn').hidden = !hasAi;
+    showEvent(0);
+  }
+
+  // ----- Player -----
+  function remainingEvents() { return review.events.filter(function (e) { return !e.done; }); }
+
+  function showEvent(i) {
+    if (!review || i < 0 || i >= review.events.length) return;
+    review.index = i;
+    var ev = review.events[i];
+    $('review-index').textContent = i + 1;
+    $('review-total').textContent = review.events.length;
+    $('review-progress-fill').style.width = (review.events.length - remainingEvents().length) / review.events.length * 100 + '%';
+    $('review-prev-btn').disabled = i === 0;
+    $('review-next-btn').disabled = i === review.events.length - 1;
+    $('review-strip').innerHTML = ev.items.length > 1 ? ev.items.map(function (it, n) { return '<button type="button" data-i="' + n + '"' + (it.saved ? ' class="saved"' : '') + '>' + (n + 1) + '</button>'; }).join('') : '';
+    $('review-one-file').checked = false;
+    $('review-one-file-row').hidden = ev.items.length < 2;
+    ['review-species', 'review-behavior', 'review-notes', 'review-feeding'].forEach(function (id) { $(id).value = ''; });
+    $('review-count').value = '1';
+    $('review-feeding-group').hidden = true;
+    $('review-star-btn').classList.remove('starred');
+    $('review-custom-fields-container').querySelectorAll('input').forEach(function (x) { x.value = ''; });
+    var tally = {};
+    state.observations.forEach(function (o) { if (o.cls === 'animal' && o.species) tally[o.species] = (tally[o.species] || 0) + 1; });
+    Object.assign(tally, review.recent || {});
+    $('review-quick').innerHTML = Object.keys(tally).sort(function (a, b) { return tally[b] - tally[a]; }).slice(0, 9).map(function (s, n) {
+      return '<button type="button" class="btn-secondary btn-sm" data-species="' + escapeHtml(s) + '"><kbd>' + (n + 1) + '</kbd> ' + escapeHtml(s) + '</button>';
+    }).join('');
+    ['review-save-btn', 'review-empty-btn', 'review-human-btn', 'review-unknown-btn', 'review-same-btn'].forEach(function (id) { $(id).disabled = !!ev.done; });
+    $('review-done-note').hidden = !ev.done;
+    var first = ev.items.findIndex(function (it) { return !it.saved; });
+    showFile(Math.max(0, first));
+  }
+
+  function showTimeSource(src) {
+    var it = review.item, why = src === 'entered by hand' ? '' : odd(it);
+    $('review-time-source').textContent = 'Time from: ' + src + (why ? ' (' + why + ')' : '');
+    $('review-time-source').classList.toggle('queue-failed', src === 'file date' || !!why);
+  }
+
+  function showFile(n) {
+    var ev = review.events[review.index], it = ev.items[n], file = it.file;
+    var video = $('review-video'), img = $('review-image'), none = $('review-unsupported');
+    cleanupReviewBlobs();
+    review.item = it;
+    review.timeEdited = false;
+    $('review-strip').querySelectorAll('button').forEach(function (b, i) { b.classList.toggle('active', i === n); });
+    $('review-filename').textContent = file.name;
+    $('review-date').value = it.date;
+    $('review-time').value = it.time.slice(0, 5);
+    showTimeSource(it.source);
+    $('review-ocr-status').hidden = true;
+    $('review-ai-note').textContent = it.ai ? 'AI: ' + (isAiEmpty(it) ? 'probably empty' : it.ai.cat + (it.ai.label ? ', maybe ' + it.ai.label : '')) + (it.ai.conf ? ' (' + Math.round(it.ai.conf * 100) + '%)' : '') : '';
+    none.hidden = true;
+    video.onerror = null;
+    var isImg = isImageFile(file), url = URL.createObjectURL(file);
+    video.hidden = isImg;
+    img.hidden = !isImg;
+    img.onerror = img.onload = null;
+    if (isImg) {
+      img.onload = function () { if (review && review.item === it && it.source === 'file date') readOverlay(false); };
+      img.onerror = function () { if (review && review.item === it) { img.hidden = true; none.hidden = false; none.textContent = 'This photo format cannot be shown in the browser. You can still tag and upload it.'; } };
+      img.src = url;
+      return;
     }
-
-    var isStarred = document.getElementById('review-star-btn').classList.contains('starred');
-    var reviewGps = lookupLocationGps(locationVal);
-
-    var payload = {
-      action: 'uploadVideo',
-      project: state.currentProject,
-      fileName: renamedFileName,
-      mimeType: file.type || (isImageFile(file) ? 'image/jpeg' : 'video/mp4'),
-      date: dateVal,
-      time: timeVal,
-      species: species,
-      count: parseInt(document.getElementById('review-count').value) || 1,
-      behavior: document.getElementById('review-behavior').value,
-      locationName: locationVal,
-      latitude: reviewGps ? reviewGps.lat.toString() : '',
-      longitude: reviewGps ? reviewGps.lng.toString() : '',
-      notes: document.getElementById('review-notes').value.trim(),
-      featured: isStarred,
-      customFields: Object.keys(customFieldData).length ? customFieldData : undefined
+    video.onerror = function () {
+      if (!review || review.item !== it) return;
+      video.hidden = true;
+      none.hidden = false;
+      none.textContent = 'Preparing a preview…';
+      extractMJPEGFrames(file, function (frames) {
+        if (!review || review.item !== it) return;
+        if (frames.length > 2) { none.hidden = true; showMJPEGPreview(frames); if (it.source === 'file date') readOverlay(false); }
+        else none.textContent = 'This video format cannot be shown in the browser. You can still tag and upload it.';
+      });
     };
-
-    backgroundUpload(file, payload, renamedFileName);
-    reviewState.processed++;
-    advanceReview();
+    video.onloadeddata = function () { if (review && review.item === it && it.source === 'file date') readOverlay(false); };
+    video.src = url;
+    video.load();
   }
 
-  function advanceReview() {
-    if (reviewState.currentIndex < reviewState.files.length - 1) {
-      loadReviewVideo(reviewState.currentIndex + 1);
-    } else {
-      document.getElementById('review-player').querySelector('.review-layout').hidden = true;
-      var summary = document.getElementById('review-summary');
-      summary.hidden = false;
-      var pLabel = reviewState.processed === 1 ? 'file' : 'files';
-      var sLabel = reviewState.skipped === 1 ? 'file' : 'files';
-      document.getElementById('review-summary-text').textContent =
-        'Processed ' + reviewState.processed + ' ' + pLabel + ', skipped ' + reviewState.skipped + ' ' + sLabel + '.';
+  // ----- Reading the date printed on the picture -----
+  var ocrWorker = null;
+  function getOcr() {
+    if (ocrWorker) return ocrWorker;
+    ocrWorker = new Promise(function (ok, no) {
+      if (window.Tesseract) { ok(); return; }
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+      s.onload = ok;
+      s.onerror = function () { no(new Error('The text reader needs internet the first time')); };
+      document.head.appendChild(s);
+    }).then(function () { return Tesseract.createWorker('eng'); });
+    ocrWorker.catch(function () { ocrWorker = null; });
+    return ocrWorker;
+  }
+
+  function readOverlay(asked) {
+    var it = review.item, video = $('review-video'), img = $('review-image');
+    var src = !img.hidden ? img : video, w = src.naturalWidth || src.videoWidth, h = src.naturalHeight || src.videoHeight;
+    if (!w || (it.ocrTried && !asked)) return;
+    it.ocrTried = true;
+    var strip = Math.round(h * 0.15), c = document.createElement('canvas');
+    c.width = w; c.height = strip;
+    var ctx = c.getContext('2d');
+    ctx.filter = 'grayscale(1) contrast(2)';
+    ctx.drawImage(src, 0, h - strip, w, strip, 0, 0, w, strip);
+    $('review-ocr-status').hidden = false;
+    getOcr().then(function (worker) { return worker.recognize(c); }).then(function (r) {
+      var fileDate = it.original.date, got = SnapImport.parseOverlay(r.data.text, review.order, fileDate);
+      var showing = review && review.item === it;
+      if (got.ambiguous && showing) toast('The date could be read two ways. Choose the date order for this camera when you set up the card.', 'error');
+      // Only a complete reading replaces the file date; half a timestamp would mix two sources.
+      if (got.date && got.time) {
+        it.original = { date: got.date, time: got.time };
+        it.source = 'text on picture';
+        var st = SnapImport.shiftStamp(it.original, review.shift);
+        it.date = st.date; it.time = st.time;
+        if (showing && !review.timeEdited) { $('review-date').value = it.date; $('review-time').value = it.time.slice(0, 5); showTimeSource(it.source); }
+      } else if (asked && showing && !got.ambiguous) toast('No complete date and time could be read from this picture', 'error');
+    }).catch(function (err) { if (asked) toast(err.message || 'Could not read the picture', 'error'); })
+      .finally(function () { if (review && review.item === it) $('review-ocr-status').hidden = true; });
+  }
+
+  // ----- Saving -----
+  var MIME = { avi: 'video/x-msvideo', mp4: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+
+  function buildEntry(it, ev, cls, tag) {
+    var id = crypto.randomUUID(), gps = lookupLocationGps(review.location), d = review.deployment;
+    var ext = (it.file.name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+    return {
+      recordId: id, eventId: ev.id, deploymentId: d ? d.id : '', cls: cls, fileKey: it.key, timeSource: it.source,
+      fileName: it.date.replace(/-/g, '') + '_' + it.time.replace(/:/g, '').slice(0, 4) + '_' + review.location.replace(/[^a-zA-Z0-9]+/g, '-') + '_' + id.slice(0, 8) + ext,
+      date: it.date, time: it.time, species: cls === 'animal' ? tag.species : '', count: cls === 'animal' ? tag.count : 0,
+      behavior: cls === 'animal' ? tag.behavior : '', feedingOn: cls === 'animal' ? tag.feedingOn : '',
+      latitude: gps ? String(gps.lat) : '', longitude: gps ? String(gps.lng) : '', locationName: review.location,
+      notes: tag.notes, featured: tag.featured, customFields: tag.customFields
+    };
+  }
+
+  function readTag() {
+    var custom = {};
+    $('review-custom-fields-container').querySelectorAll('[data-custom-field]').forEach(function (x) { custom[x.getAttribute('data-custom-field')] = x.value.trim(); });
+    return {
+      species: $('review-species').value.trim(), count: Math.max(1, parseInt($('review-count').value, 10) || 1), behavior: $('review-behavior').value,
+      feedingOn: $('review-behavior').value === 'Feeding' ? $('review-feeding').value.trim() : '', notes: $('review-notes').value.trim(),
+      featured: $('review-star-btn').classList.contains('starred'), customFields: custom
+    };
+  }
+
+  function repeatLast() {
+    if (!lastTag) { toast('Nothing to repeat yet', 'error'); return; }
+    saveEvent(lastTag.cls, Object.assign({}, lastTag.tag, { featured: false, notes: '' }));
+  }
+
+  // Empty and human pictures are recorded but not uploaded: they matter for effort, not for viewing.
+  function queueItems(items, ev, cls, tag) {
+    var keepFile = cls === 'animal' || cls === 'unidentified';
+    return queue.add(items.map(function (it) {
+      var ext = (it.file.name.match(/([a-z0-9]+)$/i) || [''])[0].toLowerCase();
+      return { project: state.currentProject, entry: buildEntry(it, ev, cls, tag), file: keepFile ? it.file : null, mime: it.file.type || MIME[ext] || '' };
+    }));
+  }
+
+  function saveEvent(cls, givenTag) {
+    if (!review || review.saving) return;
+    var mine = review, ev = review.events[review.index], tag = givenTag || readTag();
+    if (ev.done) return;
+    if (cls === 'animal' && !tag.species) { toast('Enter a species, or press E for empty', 'error'); $('review-species').focus(); return; }
+    var items = $('review-one-file').checked ? [review.item] : ev.items;
+    items = items.filter(function (it) { return !it.saved; });
+    if (!items.length) return;
+    if (review.timeEdited) {
+      var typed = { date: $('review-date').value, time: $('review-time').value };
+      if (SnapStats.wallMs(typed) === null) { toast('Enter a valid date and time', 'error'); return; }
+      var shift = SnapStats.wallMs(typed) - SnapStats.wallMs({ date: review.item.date, time: review.item.time.slice(0, 5) });
+      items.forEach(function (it) { var st = SnapImport.shiftStamp(it, shift); it.date = st.date; it.time = st.time; it.source = 'entered by hand'; });
     }
+    if (items.some(function (it) { return !it.date || !it.time; })) { toast('Enter a valid date and time', 'error'); return; }
+    review.saving = true;
+    queueItems(items, ev, cls, tag).then(function () {
+      if (review !== mine) return;
+      items.forEach(function (it) { it.saved = true; review.counts[cls]++; scoreAi(it, cls); });
+      lastTag = { cls: cls, tag: tag };
+      if (cls === 'animal') { review.recent = review.recent || {}; review.recent[tag.species] = Date.now(); }
+      ev.done = ev.items.every(function (it) { return it.saved; });
+      review.saving = false;
+      if (!ev.done) { showEvent(review.index); return; }
+      nextOpenEvent();
+    }).catch(function (err) {
+      mine.saving = false;
+      toast('Not saved: this device could not store the file (' + (err.name === 'QuotaExceededError' ? 'storage is full; wait for uploads to finish' : err.message) + ')', 'error');
+    });
   }
 
-  function buildSpeciesBarSvgEmail(entries) {
-    var top = entries.slice(0, 10);
-    if (!top.length) return '';
-    var maxVal = top[0][1];
-    var rowH = 30, padL = 155, barAreaW = 290, padR = 45, padTop = 8;
-    var svgH = padTop + top.length * rowH + 8;
-    var svgW = padL + barAreaW + padR;
-    var bars = top.map(function(e, i) {
-      var bw = maxVal > 0 ? Math.round((e[1] / maxVal) * barAreaW) : 0;
-      var y = padTop + i * rowH;
-      var label = e[0].length > 22 ? e[0].slice(0, 21) + '…' : e[0];
-      return '<text x="' + (padL - 8) + '" y="' + (y + 20) + '" text-anchor="end" font-size="12" fill="#444" font-family="Arial,sans-serif">' + label + '</text>' +
-        '<rect x="' + padL + '" y="' + (y + 7) + '" width="' + bw + '" height="16" rx="3" fill="#1B7A5A"/>' +
-        '<text x="' + (padL + bw + 5) + '" y="' + (y + 20) + '" font-size="11" fill="#555" font-family="Arial,sans-serif">' + e[1] + '</text>';
-    }).join('');
-    return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Species Breakdown</h2>' +
-      '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
-      '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgW + '" height="' + svgH + '" style="max-width:100%">' + bars + '</svg></div>';
-  }
-
-  function buildDailyChartSvgEmail(obs) {
-    var dateCounts = {};
-    obs.forEach(function(o) { if (o.date) dateCounts[o.date] = (dateCounts[o.date] || 0) + 1; });
-    var dates = Object.keys(dateCounts).sort();
-    if (dates.length < 2) return '';
-    var maxV = 0;
-    dates.forEach(function(d) { if (dateCounts[d] > maxV) maxV = dateCounts[d]; });
-    var W = 520, H = 130, pL = 32, pR = 10, pT = 10, pB = 28;
-    var cW = W - pL - pR, cH = H - pT - pB;
-    var n = dates.length;
-    var slotW = cW / n;
-    var bw = Math.max(3, Math.floor(slotW * 0.7));
-    var bars = dates.map(function(d, i) {
-      var bh = maxV > 0 ? Math.round((dateCounts[d] / maxV) * cH) : 0;
-      var x = Math.round(pL + i * slotW + (slotW - bw) / 2);
-      var y = pT + cH - bh;
-      var lbl = n <= 14 ? d.slice(5) : (i % Math.ceil(n / 10) === 0 ? d.slice(5) : '');
-      return '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="2" fill="#1B7A5A"/>' +
-        (lbl ? '<text x="' + (x + bw / 2) + '" y="' + (pT + cH + 16) + '" text-anchor="middle" font-size="9" fill="#888" font-family="Arial,sans-serif">' + lbl + '</text>' : '');
-    }).join('');
-    var yLabels = '';
-    for (var t = 0; t <= 4; t++) {
-      var yv = Math.round(maxV * t / 4);
-      var ypos = pT + cH - Math.round((yv / maxV) * cH);
-      yLabels += '<line x1="' + pL + '" y1="' + ypos + '" x2="' + (pL + cW) + '" y2="' + ypos + '" stroke="#f0f0f0" stroke-width="1"/>' +
-        '<text x="' + (pL - 4) + '" y="' + (ypos + 4) + '" text-anchor="end" font-size="9" fill="#aaa" font-family="Arial,sans-serif">' + yv + '</text>';
+  function nextOpenEvent() {
+    var n = review.events.length;
+    for (var k = 1; k <= n; k++) {
+      var i = (review.index + k) % n;
+      if (!review.events[i].done) { showEvent(i); return; }
     }
-    return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Daily Observations</h2>' +
-      '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
-      '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" style="max-width:100%">' +
-      yLabels +
-      '<line x1="' + pL + '" y1="' + pT + '" x2="' + pL + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
-      '<line x1="' + pL + '" y1="' + (pT + cH) + '" x2="' + (pL + cW) + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
-      bars + '</svg></div>';
+    finishReview();
   }
+
+  // ----- AI trial -----
+  function isAiEmpty(it) { return !!it.ai && it.ai.conf < AI_EMPTY_BELOW; }
+
+  function scoreAi(it, cls) {
+    if (!it.ai || cls === 'unidentified') return;
+    var saidEmpty = isAiEmpty(it);
+    review.ai.files++;
+    if (saidEmpty === (cls === 'empty')) review.ai.agreed++;
+    else if (saidEmpty) review.ai.missedAnimals++;
+    else review.ai.falseAlarms++;
+  }
+
+  // Offered only after enough hand-checked files, so the AI is measured before it is trusted.
+  function acceptAiEmpty() {
+    if (review.saving) return;
+    if (review.ai.files < 50) { toast('Check at least 50 files yourself first (' + review.ai.files + ' so far), so the AI can be measured on this card', 'error'); return; }
+    var evs = remainingEvents().filter(function (e) { return e.items.every(function (it) { return it.saved || isAiEmpty(it); }); });
+    var n = evs.reduce(function (s, e) { return s + e.items.filter(function (it) { return !it.saved; }).length; }, 0);
+    if (!n) { toast('No remaining events are marked empty by the AI', 'error'); return; }
+    if (!confirm('So far the AI called ' + review.ai.missedAnimals + ' of your ' + review.ai.files + ' checked files empty when they were not.\n\nMark ' + n + ' remaining file(s) as empty without looking at them?')) return;
+    var mine = review;
+    review.saving = true;
+    evs.reduce(function (p, ev) {
+      return p.then(function () {
+        var items = ev.items.filter(function (it) { return !it.saved; });
+        return queueItems(items, ev, 'empty', { notes: 'Marked empty by AI', featured: false, customFields: {} }).then(function () {
+          items.forEach(function (it) { it.saved = true; mine.counts.empty++; });
+          ev.done = true;
+        });
+      });
+    }, Promise.resolve()).catch(function (e) { toast('Stopped: ' + e.message, 'error'); }).then(function () {
+      mine.saving = false;
+      if (review === mine) nextOpenEvent();
+    });
+  }
+
+  function finishReview() {
+    var left = remainingEvents().reduce(function (s, e) { return s + e.items.filter(function (i) { return !i.saved; }).length; }, 0);
+    if (left && !confirm(left + ' file(s) are not tagged yet. Stop here? You can choose the same card again later and only these will appear.')) return;
+    var c = review.counts, done = c.animal + c.empty + c.human + c.unidentified, a = review.ai, sec = (Date.now() - review.startedAt) / 1000;
+    cleanupReviewBlobs();
+    $('review-summary-text').innerHTML = done + ' file(s) tagged: ' + c.animal + ' with animals, ' + c.empty + ' empty, ' + c.human + ' with people, ' + c.unidentified + ' unidentified.' + (left ? ' ' + left + ' left for later.' : '') +
+      (done ? '<br>Average ' + (sec / done).toFixed(1) + ' seconds per file.' : '') +
+      (a.files ? '<br>AI check on ' + a.files + ' files: agreed on ' + a.agreed + ', called ' + a.missedAnimals + ' empty that were not, and flagged ' + a.falseAlarms + ' that were empty.' : '') +
+      (queueCounts.pending ? '<br>Uploads continue in the background. If you close this page they resume next time you open SnapWild on this device.' : '');
+    review = null;
+    showReviewStep('summary');
+  }
+
+  // ===== Cameras and species =====
+  function renderCameras() {
+    var body = document.getElementById('deployment-rows');
+    var linked = {};
+    state.observations.forEach(function (o) { if (o.deployment) linked[o.deployment.id] = (linked[o.deployment.id] || 0) + 1; });
+    body.innerHTML = state.deployments.length ? state.deployments.map(function (d) {
+      return '<tr><td><strong>' + escapeHtml(d.station) + '</strong><br><span class="chart-subtitle">' + escapeHtml(d.camera) + '</span></td><td>' + escapeHtml(formatDate(d.start)) + ' to ' + (d.end ? escapeHtml(formatDate(d.end)) : 'still running') + '</td><td>' +
+        SnapStats.activeDays(d, { today: today() }).length + '</td><td>' + (d.latitude !== '' ? escapeHtml(d.latitude + ', ' + d.longitude) : 'Missing') + '</td><td>' + escapeHtml(d.treatment || '—') + '</td><td>' + (linked[d.id] || 0) +
+        '</td><td><button type="button" class="btn-secondary btn-sm" data-edit="' + escapeHtml(d.id) + '">Edit</button> <button type="button" class="btn-ghost" data-remove="' + escapeHtml(d.id) + '" title="Delete">&times;</button></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="table-empty">No cameras recorded yet. Add one so SnapWild can calculate detection rates.</td></tr>';
+    renderSpeciesTable();
+  }
+
+  function field(id) { return document.getElementById(id); }
+  var DEP_FIELDS = ['station', 'camera', 'latitude', 'longitude', 'start', 'end', 'faults', 'habitat', 'treatment', 'dateFormat', 'notes'];
+
+  function editDeployment(d) {
+    field('dep-form').dataset.id = d ? d.id : '';
+    DEP_FIELDS.forEach(function (f) { field('dep-' + f).value = d ? d[f] : (f === 'dateFormat' ? 'auto' : ''); });
+    field('dep-form').hidden = false;
+    field('dep-station').focus();
+  }
+
+  function setupCameras() {
+    field('add-deployment-btn').onclick = function () { editDeployment(null); };
+    field('dep-cancel').onclick = function () { field('dep-form').hidden = true; };
+    field('dep-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var d = { id: this.dataset.id }, btn = field('dep-save');
+      DEP_FIELDS.forEach(function (f) { d[f] = field('dep-' + f).value.trim(); });
+      if (!d.station || !d.start) { toast('Station and start date are required', 'error'); return; }
+      if (d.faults && SnapStats.parseFaults(d.faults).length !== d.faults.split(';').filter(function (s) { return s.trim(); }).length) { toast('Write faults as 2026-12-05 to 2026-12-08, separated by semicolons', 'error'); return; }
+      btn.disabled = true;
+      api('saveDeployment', { project: state.currentProject, deployment: d }).then(function (r) {
+        field('dep-form').hidden = true;
+        setDeployments(r.deployments);
+        toast('Camera saved', 'success');
+      }).catch(function (err) { toast('Not saved: ' + err.message, 'error'); }).finally(function () { btn.disabled = false; });
+    });
+    field('deployment-rows').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      var d = state.deployments.filter(function (x) { return x.id === (b.dataset.edit || b.dataset.remove); })[0];
+      if (b.dataset.edit) { editDeployment(d); return; }
+      if (!confirm('Delete the deployment at ' + d.station + '? Its observations stay, but its camera-days no longer count.')) return;
+      api('deleteDeployment', { project: state.currentProject, id: d.id }).then(function (r) { setDeployments(r.deployments); }).catch(function (err) { toast('Not deleted: ' + err.message, 'error'); });
+    });
+    field('species-rows').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target, el = f.elements;
+      api('saveSpecies', { previous: f.dataset.name, species: { common: el.common.value.trim(), scientific: el.scientific.value.trim(), aliases: el.aliases.value.split(';').map(function (s) { return s.trim(); }).filter(Boolean) } })
+        .then(function (r) { state.species = r.species; rebuildRows(); renderCameras(); toast('Species saved', 'success'); })
+        .catch(function (err) { toast('Not saved: ' + err.message, 'error'); });
+    });
+  }
+
+  function setDeployments(list) {
+    state.deployments = list;
+    rebuildRows();
+    updateLocationDatalist();
+    renderCameras();
+  }
+
+  function renderSpeciesTable() {
+    var used = {}, known = {};
+    state.observations.forEach(function (o) { if (o.cls === 'animal' && o.species) { used[o.species] = used[o.species] || {}; used[o.species][o.speciesRaw] = true; } });
+    state.species.forEach(function (s) { known[s.common] = s; });
+    var names = Object.keys(Object.assign({}, used, known)).sort();
+    field('species-rows').innerHTML = names.map(function (n) {
+      var s = known[n] || { scientific: '', aliases: [] };
+      var merged = Object.keys(used[n] || {}).filter(function (x) { return x !== n; });
+      return '<form class="species-form" data-name="' + (known[n] ? escapeHtml(n) : '') + '"><input name="common" type="text" aria-label="Common name" value="' + escapeHtml(n) + '"><input name="scientific" type="text" aria-label="Scientific name" placeholder="Scientific name" value="' + escapeHtml(s.scientific) + '">' +
+        '<input name="aliases" type="text" aria-label="Also written as" placeholder="Also written as (separate with ;)" value="' + escapeHtml(s.aliases.join('; ')) + '"><button class="btn-secondary btn-sm">Save</button>' + (merged.length ? '<span class="chart-subtitle">Counted together with: ' + escapeHtml(merged.join(', ')) + '</span>' : '') + '</form>';
+    }).join('') || '<p class="chart-subtitle">Species appear here once observations are recorded.</p>';
+  }
+
+  // ===== Edit a record =====
+  function openEdit(o) {
+    var modal = field('edit-modal');
+    field('edit-date').value = o.date;
+    field('edit-time').value = o.time.slice(0, 5);
+    field('edit-species').value = o.speciesRaw;
+    field('edit-count').value = o.count || 1;
+    field('edit-behavior').innerHTML = field('obs-behavior').innerHTML;
+    field('edit-behavior').value = o.behavior;
+    field('edit-location').value = o.locationName;
+    field('edit-notes').value = o.notes;
+    var mates = o.eventId ? state.observations.filter(function (x) { return x.eventId === o.eventId; }).length : 1;
+    field('edit-event-row').hidden = mates < 2;
+    field('edit-event').checked = true;
+    field('edit-event-label').textContent = 'Apply to all ' + mates + ' files of this event (date and time change only for this file)';
+    modal.hidden = false;
+    field('edit-cancel').onclick = function () { modal.hidden = true; };
+    field('edit-form').onsubmit = function (e) {
+      e.preventDefault();
+      var c = { species: field('edit-species').value.trim(), count: field('edit-count').value, behavior: field('edit-behavior').value, notes: field('edit-notes').value.trim() };
+      if (!c.species) { toast('Species is required', 'error'); return; }
+      if (o.cls !== 'animal') c.cls = 'animal';
+      if (field('edit-location').value.trim() !== o.locationName) c.locationName = field('edit-location').value.trim();
+      if (field('edit-date').value !== o.date || field('edit-time').value !== o.time.slice(0, 5)) { c.date = field('edit-date').value; c.time = field('edit-time').value; c.timeSource = 'entered by hand'; }
+      api('editEntry', { project: state.currentProject, recordId: o.id, wholeEvent: mates > 1 && field('edit-event').checked, changes: c }).then(function () {
+        modal.hidden = true;
+        state.dataFetched = false;
+        return fetchData();
+      }).then(function () { renderReports(); toast('Record updated', 'success'); }).catch(function (err) { toast('Not saved: ' + err.message, 'error'); });
+    };
+  }
+
+  // ===== Private media previews =====
+  var thumbCache = {};
+
+  function getThumbs(ids) {
+    var need = ids.filter(function (id, i) { return thumbCache[id] === undefined && ids.indexOf(id) === i; }), jobs = [];
+    for (var i = 0; i < need.length; i += 12) jobs.push(need.slice(i, i + 12));
+    return jobs.reduce(function (p, batch) {
+      return p.then(function () {
+        return api('thumbs', { project: state.currentProject, ids: batch }).then(function (r) { batch.forEach(function (id) { thumbCache[id] = r.thumbs[id] || ''; }); });
+      });
+    }, Promise.resolve()).then(function () {
+      var out = {};
+      ids.forEach(function (id) { if (thumbCache[id]) out[id] = thumbCache[id]; });
+      return out;
+    });
+  }
+
+  // Drive files are private, so their previews come through the backend as they scroll into view.
+  function thumbImg(link, cls, alt) {
+    var id = SnapReport.driveId(link), url = id ? '' : getThumbnailUrl(link);
+    if (!id && !url) return '';
+    return '<img class="' + cls + '" alt="' + escapeHtml(alt) + '" loading="lazy" ' + (id ? 'data-drive="' + escapeHtml(id) + '" src="' + BLANK_IMG + '"' : 'src="' + escapeHtml(url) + '"') + '>';
+  }
+
+  var BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  var wanted = [], wantTimer = null;
+  var thumbObserver = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { if (e.isIntersecting) { thumbObserver.unobserve(e.target); wanted.push(e.target); } });
+    clearTimeout(wantTimer);
+    wantTimer = setTimeout(function () {
+      var imgs = wanted.splice(0);
+      if (!imgs.length) return;
+      getThumbs(imgs.map(function (i) { return i.dataset.drive; })).then(function (t) {
+        imgs.forEach(function (i) { if (t[i.dataset.drive]) i.src = t[i.dataset.drive]; else i.classList.add('no-preview'); });
+      }).catch(function () { imgs.forEach(function (i) { i.classList.add('no-preview'); }); });
+    }, 120);
+  }, { rootMargin: '200px' });
+
+  function watchThumbs(container) {
+    container.querySelectorAll('img[data-drive]').forEach(function (i) { thumbObserver.observe(i); });
+  }
+
+  function isVideoObs(o) { return VIDEO_EXT_RE.test(o.fileName) || isVideoUrl(o.mediaLink); }
 
   function sendReport() {
-    if (!emailList.length) {
-      toast('Add at least one recipient', 'error');
-      return;
-    }
-
-    var sendBtn = document.getElementById('send-report-btn');
-    sendBtn.querySelector('.btn-text').hidden = true;
-    sendBtn.querySelector('.btn-loading').hidden = false;
-    sendBtn.disabled = true;
-
-    var obs = state.observations;
-    var speciesCounts = {};
-    var totalIndiv = 0;
-    obs.forEach(function (o) {
-      if (o.species) speciesCounts[o.species] = (speciesCounts[o.species] || 0) + o.count;
-      totalIndiv += o.count;
-    });
-    var speciesEntries = Object.entries(speciesCounts).sort(function (a, b) { return b[1] - a[1]; });
-    var dateSet = {};
-    obs.forEach(function (o) { if (o.date) dateSet[o.date] = true; });
-    var dates = Object.keys(dateSet).sort();
-    var dateRange = dates.length ? dates[0] + ' to ' + dates[dates.length - 1] : 'N/A';
-
-    var topSpeciesRows = speciesEntries.slice(0, 10).map(function (e) {
-      return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + escapeHtml(e[0]) +
-        '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right">' + e[1] + '</td></tr>';
-    }).join('');
-
-    var emailBody = '<div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">' +
-      '<div style="background:#1B7A5A;color:white;padding:20px 24px;border-radius:10px 10px 0 0">' +
-      '<h1 style="margin:0;font-size:22px">SnapWild Report</h1>' +
-      '<p style="margin:4px 0 0;opacity:0.85;font-size:14px">' + escapeHtml(state.currentProject) + ' &middot; ' + new Date().toLocaleDateString() + '</p></div>' +
-      '<div style="padding:24px;background:#f9fafb;border:1px solid #e5e7eb;border-top:none">' +
-      '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>' +
-      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + obs.length + '</div><div style="font-size:12px;color:#666">Observations</div></td>' +
-      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + speciesEntries.length + '</div><div style="font-size:12px;color:#666">Species</div></td>' +
-      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + totalIndiv + '</div><div style="font-size:12px;color:#666">Individuals</div></td>' +
-      '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:25%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + Object.keys(dateSet).length + '</div><div style="font-size:12px;color:#666">Survey Days</div></td>' +
-      '</tr></table>' +
-      '<p style="font-size:13px;color:#666;margin-bottom:16px">Date range: ' + escapeHtml(dateRange) + '</p>' +
-      buildSpeciesBarSvgEmail(speciesEntries) +
-      buildDailyChartSvgEmail(obs) +
-      '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Top Species</h2>' +
-      '<table style="width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">' +
-      '<tr><th style="padding:8px 12px;text-align:left;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Species</th><th style="padding:8px 12px;text-align:right;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Count</th></tr>' +
-      topSpeciesRows + '</table>' +
-      '</div>' +
-      '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Generated by SnapWild &middot; Camera Trap Data Management</div></div>';
-
-    // Build the interactive HTML report with inline Chart.js so it works offline
-    getChartJsSource().then(function (chartJsSrc) {
-      var attachmentHtml = buildReportHtml(obs, state.currentProject, 'All Time', chartJsSrc);
-      var attachmentName = 'SnapWild_Report_' + state.currentProject.replace(/[^a-zA-Z0-9]/g, '_') + '.html';
-
-      return fetch(state.scriptUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'sendReport',
-          emails: emailList,
-          subject: 'SnapWild Report: ' + state.currentProject + ' (' + new Date().toLocaleDateString() + ')',
-          htmlBody: emailBody,
-          attachmentHtml: attachmentHtml,
-          attachmentName: attachmentName
-        })
-      });
-    }).then(function (res) { return res.json(); })
-      .then(function (result) {
-        if (result.status === 'success') {
-          toast('Report sent to ' + emailList.length + ' recipient(s)!', 'success');
-          document.getElementById('email-modal').hidden = true;
-        } else {
-          toast('Send failed: ' + (result.message || 'Unknown error'), 'error');
-        }
+    if (!emailList.length) { toast('Add at least one recipient', 'error'); return; }
+    var btn = document.getElementById('send-report-btn'), p = getPeriod();
+    btn.querySelector('.btn-text').hidden = true;
+    btn.querySelector('.btn-loading').hidden = false;
+    btn.disabled = true;
+    emailSaved.then(function () { return api('sendReport', { project: state.currentProject, period: { from: p.from, to: p.to, label: getReportPeriodLabel() } }); })
+      .then(function (r) {
+        toast('Report sent to ' + r.sent + ' recipient(s)', 'success');
+        document.getElementById('email-modal').hidden = true;
       })
-      .catch(function (err) {
-        toast('Send failed: ' + err.message, 'error');
-      })
+      .catch(function (e) { toast('Send failed: ' + e.message, 'error'); })
       .finally(function () {
-        sendBtn.querySelector('.btn-text').hidden = false;
-        sendBtn.querySelector('.btn-loading').hidden = true;
-        sendBtn.disabled = false;
+        btn.querySelector('.btn-text').hidden = false;
+        btn.querySelector('.btn-loading').hidden = true;
+        btn.disabled = false;
       });
   }
 

@@ -1,903 +1,702 @@
-var HEADERS = ["Date", "Time", "Species", "Count", "Behavior", "Feeding On", "Latitude", "Longitude", "Location Name", "Media Link", "Notes", "Timestamp", "Featured"];
+// SnapWild backend. Do not paste this file on its own: run `node tools/build-backend.js`
+// and paste backend/SnapWild-backend.gs, which also contains the shared statistics and report code.
 
-function doGet(e) {
-  try {
-    var action = (e.parameter && e.parameter.action) || 'projects';
-    switch (action) {
-      case 'projects':
-        return respond(getProjects());
-      case 'read':
-        return respond(readProject(e.parameter.project));
-      case 'fields':
-        return respond(getFields(e.parameter.project));
-      case 'config':
-        return respond(getConfig(e.parameter.project, e.parameter.key));
-      default:
-        return respond({status: 'error', message: 'Unknown action'});
-    }
-  } catch (err) {
-    return respond({status: 'error', message: err.toString()});
+var HEADERS = ['Date', 'Time', 'Species', 'Count', 'Behavior', 'Feeding On', 'Latitude', 'Longitude', 'Location Name', 'Media Link', 'Notes', 'Timestamp', 'Featured'];
+var SYSTEM_HEADERS = ['Record ID', 'Deployment ID', 'Event ID', 'File Name', 'File Key', 'Time Source', 'Class'];
+var ALL_HEADERS = HEADERS.concat(SYSTEM_HEADERS);
+var ENTRY_KEYS = {
+  'Date': 'date', 'Time': 'time', 'Species': 'species', 'Behavior': 'behavior', 'Feeding On': 'feedingOn',
+  'Latitude': 'latitude', 'Longitude': 'longitude', 'Location Name': 'locationName', 'Media Link': 'mediaLink', 'Notes': 'notes',
+  'Record ID': 'recordId', 'Deployment ID': 'deploymentId', 'Event ID': 'eventId', 'File Name': 'fileName', 'File Key': 'fileKey',
+  'Time Source': 'timeSource', 'Class': 'cls'
+};
+var CLASSES = ['animal', 'empty', 'human', 'unidentified'];
+var SYSTEM_SHEETS = ['AUTO EMAILS', 'Projects'];
+var DRIVE_ROOT_ID = '1tmK2SCehuJj2resEe3HJlXT4PL9Qm71V';
+var MAX_RECIPIENTS = 10;
+var CHART_JS = {
+  url: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js',
+  sha256: '206b6e8bb00fc7bba2c7ee80ca41db3e9e05ba7be0aa35abeba9cfd5357f5d0e'
+};
+
+// ===== Run these from the Apps Script editor =====
+
+// Run once after pasting a new version. Creates the team passcode, adds record IDs and starts the email timer.
+function setupSnapWild() {
+  var props = PropertiesService.getScriptProperties();
+  var code = props.getProperty('TEAM_PASSCODE');
+  if (!code) {
+    code = Utilities.getUuid().replace(/-/g, '').slice(0, 16).replace(/(.{4})(?=.)/g, '$1-');
+    props.setProperty('TEAM_PASSCODE', code);
   }
+  projectSheets_().forEach(function (s) { ensureColumns_(s); });
+  ensureTrigger_();
+  Logger.log('Team passcode: ' + code);
+}
+
+// Run to replace a passcode that has been shared too widely. Everyone must then enter the new one.
+function changePasscode() {
+  PropertiesService.getScriptProperties().deleteProperty('TEAM_PASSCODE');
+  setupSnapWild();
+}
+
+// Counts media files that anyone with the link can still open. Changes nothing.
+function countSharedMedia() {
+  Logger.log(eachSharedFile_(function () {}) + ' media file(s) are open to anyone with the link.');
+}
+
+// Makes those files private. Links already sent to people outside the Drive folder stop working.
+function makeSharedMediaPrivate() {
+  var n = eachSharedFile_(function (file) { file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.VIEW); });
+  Logger.log(n + ' media file(s) made private. Run again if the script timed out.');
+}
+
+function eachSharedFile_(fn) {
+  var n = 0;
+  projectSheets_().forEach(function (sheet) {
+    mediaIds_(sheet).forEach(function (id) {
+      try {
+        var file = DriveApp.getFileById(id);
+        var access = file.getSharingAccess();
+        if (access === DriveApp.Access.ANYONE_WITH_LINK || access === DriveApp.Access.ANYONE) { fn(file); n++; }
+      } catch (e) { Logger.log('Skipped ' + id + ': ' + e); }
+    });
+  });
+  return n;
+}
+
+// ===== Web entry points =====
+
+function doGet() {
+  return respond_({ status: 'error', code: 'POST_ONLY', message: 'This SnapWild backend only answers the SnapWild app.' });
 }
 
 function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
-    var action = d.action || 'add';
-    switch (action) {
-      case 'add':
-        return respond(addEntry(d));
-      case 'createProject':
-        return respond(createProject(d.name));
-      case 'addField':
-        return respond(addField(d.project, d.fieldName));
-      case 'removeField':
-        return respond(removeField(d.project, d.fieldName));
-      case 'saveConfig':
-        return respond(saveConfig(d.project, d.key, d.value));
-      case 'uploadVideo':
-        return respond(uploadVideo(d));
-      case 'initUpload':
-        return respond(initUpload(d));
-      case 'finalizeUpload':
-        return respond(finalizeUpload(d));
-      case 'deleteEntry':
-        return respond(deleteEntry(d));
-      case 'editEntry':
-        return respond(editEntry(d));
-      case 'sendReport':
-        return respond(sendReportEmail(d));
-      case 'setupSchedule':
-        return respond(setupSchedule(d));
-      case 'removeSchedule':
-        return respond(removeSchedule(d));
-      case 'getSchedule':
-        return respond(getSchedule(d));
-      case 'saveAutoEmails':
-        return respond(saveAutoEmails(d));
-      default:
-        return respond({status: 'error', message: 'Unknown action'});
+    var code = PropertiesService.getScriptProperties().getProperty('TEAM_PASSCODE');
+    if (!code) return respond_({ status: 'error', code: 'SETUP', message: 'Run setupSnapWild in the Apps Script editor first.' });
+    if (typeof d.key !== 'string' || d.key.trim().toLowerCase() !== code.toLowerCase()) {
+      return respond_({ status: 'error', code: 'AUTH', message: 'The team passcode is missing or wrong.' });
     }
+    var handler = Object.prototype.hasOwnProperty.call(ACTIONS, d.action) ? ACTIONS[d.action] : null;
+    if (!handler) return respond_({ status: 'error', message: 'Unknown action' });
+    var result = handler(d) || {};
+    result.status = 'success';
+    return respond_(result);
   } catch (err) {
-    return respond({status: 'error', message: err.toString()});
+    return respond_({ status: 'error', message: err.message || String(err) });
   }
 }
 
-function respond(data) {
-  return ContentService
-    .createTextOutput(JSON.stringify(data))
-    .setMimeType(ContentService.MimeType.JSON);
+var ACTIONS = {
+  projects: function () { return { projects: getProjects_() }; },
+  createProject: createProject_,
+  read: readProject_,
+  addField: addField_,
+  removeField: removeField_,
+  addEntries: function (d) { return addEntries_(d.project, d.entries); },
+  editEntry: editEntry_,
+  deleteEntry: deleteEntry_,
+  uploadSmall: uploadSmall_,
+  startUpload: startUpload_,
+  uploadChunk: uploadChunk_,
+  finishUpload: finishUpload_,
+  thumbs: thumbs_,
+  saveDeployment: saveDeployment_,
+  deleteDeployment: deleteDeployment_,
+  saveSpecies: saveSpecies_,
+  deleteSpecies: deleteSpecies_,
+  getEmailSettings: getEmailSettings_,
+  saveEmailList: saveEmailList_,
+  saveSchedules: saveSchedules_,
+  sendReport: sendReportNow_
+};
+
+function respond_(data) {
+  return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function getProjectsSheet() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName('_PROJECTS');
-  if (!sheet) {
-    sheet = ss.insertSheet('_PROJECTS', 0);
-    sheet.appendRow(['Project Name', 'Created Date', 'Status']);
-    sheet.getRange(1, 1, 1, 3).setFontWeight('bold');
-    sheet.setFrozenRows(1);
-  }
-  return sheet;
+function need_(ok, message) { if (!ok) throw new Error(message); }
+
+function locked_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var out = fn();
+    SpreadsheetApp.flush();
+    return out;
+  } finally { lock.releaseLock(); }
 }
 
-function syncProjectsList(projects) {
-  var sheet = getProjectsSheet();
-  var last = sheet.getLastRow();
-  var existing = {};
-  if (last > 1) {
-    var data = sheet.getRange(2, 1, last - 1, 1).getValues();
-    for (var i = 0; i < data.length; i++) {
-      if (data[i][0]) existing[data[i][0]] = true;
-    }
-  }
-  for (var i = 0; i < projects.length; i++) {
-    if (!existing[projects[i].name]) {
-      sheet.appendRow([projects[i].name, new Date().toISOString().split('T')[0], 'Active']);
-    }
-  }
-}
+function book_() { return SpreadsheetApp.getActiveSpreadsheet(); }
+function zone_() { return book_().getSpreadsheetTimeZone(); }
 
-var SYSTEM_SHEETS = ['AUTO EMAILS', 'Projects'];
-
-function getProjects() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheets = ss.getSheets();
-  var projects = [];
-  for (var i = 0; i < sheets.length; i++) {
-    var name = sheets[i].getName();
-    if (name.charAt(0) === '_') continue;
-    if (SYSTEM_SHEETS.indexOf(name) > -1) continue;
-    var rows = Math.max(0, sheets[i].getLastRow() - 1);
-    projects.push({name: name, entries: rows});
-  }
-  syncProjectsList(projects);
-  return {status: 'success', projects: projects};
-}
-
-function createProject(name) {
-  if (!name || !name.trim()) return {status: 'error', message: 'Project name is required'};
-  name = name.trim();
-  if (/['\*\?\/\\\[\]]/.test(name)) return {status: 'error', message: 'Name cannot contain \' * ? / \\ [ ]'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (ss.getSheetByName(name)) return {status: 'error', message: 'Project already exists'};
-
-  var sheet = ss.insertSheet(name);
-  sheet.appendRow(HEADERS);
-  sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");
-  sheet.setFrozenRows(1);
-
-  var projSheet = getProjectsSheet();
-  projSheet.appendRow([name, new Date().toISOString().split('T')[0], 'Active']);
-
-  return {status: 'success', message: 'Project created'};
-}
-
-function getFields(project) {
-  if (!project) return {status: 'error', message: 'Project name is required'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-
-  var lastCol = sheet.getLastColumn();
-  if (lastCol === 0) return {status: 'success', customFields: []};
-
-  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  var custom = [];
-  for (var i = 0; i < headers.length; i++) {
-    if (HEADERS.indexOf(headers[i]) === -1 && headers[i] !== '') {
-      custom.push(headers[i]);
-    }
-  }
-  return {status: 'success', customFields: custom};
-}
-
-function addField(project, fieldName) {
-  if (!project) return {status: 'error', message: 'Project is required'};
-  if (!fieldName || !fieldName.trim()) return {status: 'error', message: 'Field name is required'};
-  fieldName = fieldName.trim();
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-
-  var lastCol = sheet.getLastColumn();
-  var headers = lastCol > 0 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
-
-  for (var i = 0; i < headers.length; i++) {
-    if (headers[i].toString().toLowerCase() === fieldName.toLowerCase()) {
-      return {status: 'error', message: 'Field "' + fieldName + '" already exists'};
-    }
-  }
-
-  var newCol = lastCol + 1;
-  sheet.getRange(1, newCol).setValue(fieldName).setFontWeight("bold");
-  return {status: 'success', message: 'Field added'};
-}
-
-function removeField(project, fieldName) {
-  if (!project) return {status: 'error', message: 'Project is required'};
-  if (!fieldName) return {status: 'error', message: 'Field name is required'};
-
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-
-  if (HEADERS.indexOf(fieldName) !== -1) {
-    return {status: 'error', message: 'Cannot remove a standard field'};
-  }
-
-  var lastCol = sheet.getLastColumn();
-  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  for (var i = 0; i < headers.length; i++) {
-    if (headers[i] === fieldName) {
-      sheet.deleteColumn(i + 1);
-      return {status: 'success', message: 'Field removed'};
-    }
-  }
-  return {status: 'error', message: 'Field not found'};
-}
-
-function readProject(project) {
-  if (!project) return {status: 'error', message: 'Project name is required'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-
-  var lastCol = sheet.getLastColumn();
-  if (lastCol === 0) return {status: 'success', data: [], customFields: []};
-
-  var allHeaders = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  var custom = [];
-  for (var i = 0; i < allHeaders.length; i++) {
-    if (HEADERS.indexOf(allHeaders[i]) === -1 && allHeaders[i] !== '') {
-      custom.push(allHeaders[i]);
-    }
-  }
-
-  if (sheet.getLastRow() <= 1) return {status: 'success', data: [], customFields: custom};
-
-  var data = sheet.getDataRange().getValues();
-  var headers = data[0];
-  var rows = [];
-  for (var i = 1; i < data.length; i++) {
-    if (!data[i][0] && !data[i][2]) continue;
-    var row = {};
-    for (var j = 0; j < headers.length; j++) {
-      var val = data[i][j];
-      if (val instanceof Date) {
-        row[headers[j]] = Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
-      } else {
-        row[headers[j]] = val;
-      }
-    }
-    rows.push(row);
-  }
-  return {status: 'success', data: rows, customFields: custom};
-}
-
-function addEntry(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(d.project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(HEADERS);
-    sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight("bold");
-  }
-
-  var lastCol = sheet.getLastColumn();
-  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-
-  // Add new columns for any custom fields not yet in the sheet
-  if (d.customFields) {
-    var headerSet = {};
-    for (var j = 0; j < headers.length; j++) headerSet[headers[j]] = true;
-    var newHeaders = [];
-    for (var key in d.customFields) {
-      if (d.customFields.hasOwnProperty(key) && !headerSet[key]) {
-        newHeaders.push(key);
-      }
-    }
-    if (newHeaders.length) {
-      var startCol = lastCol + 1;
-      sheet.getRange(1, startCol, 1, newHeaders.length).setValues([newHeaders]);
-      sheet.getRange(1, startCol, 1, newHeaders.length).setFontWeight("bold");
-      headers = headers.concat(newHeaders);
-    }
-  }
-
-  var rowData = [];
-  for (var i = 0; i < headers.length; i++) {
-    var h = headers[i];
-    if (h === 'Date') rowData.push(sanitizeInput(d.date));
-    else if (h === 'Time') rowData.push(sanitizeInput(d.time));
-    else if (h === 'Species') rowData.push(sanitizeInput(d.species));
-    else if (h === 'Count') rowData.push(parseInt(d.count) || 1);
-    else if (h === 'Behavior') rowData.push(sanitizeInput(d.behavior));
-    else if (h === 'Feeding On') rowData.push(sanitizeInput(d.feedingOn));
-    else if (h === 'Latitude') rowData.push(sanitizeInput(d.latitude));
-    else if (h === 'Longitude') rowData.push(sanitizeInput(d.longitude));
-    else if (h === 'Location Name') rowData.push(sanitizeInput(d.locationName));
-    else if (h === 'Media Link') rowData.push(d.mediaLink || '');
-    else if (h === 'Notes') rowData.push(sanitizeInput(d.notes));
-    else if (h === 'Timestamp') rowData.push(new Date().toISOString());
-    else if (h === 'Featured') rowData.push(d.featured ? 'Yes' : '');
-    else {
-      var val = (d.customFields && d.customFields[h]) || '';
-      rowData.push(sanitizeInput(val));
-    }
-  }
-
-  sheet.appendRow(rowData);
-  return {status: 'success', message: 'Entry added'};
-}
-
-function sanitizeInput(val) {
+// Text starting with = + - @ would run as a formula; a leading apostrophe stores it as text.
+function cell_(val, max) {
   if (val === null || val === undefined) return '';
-  var s = String(val).trim();
-  s = s.replace(/[<>]/g, '');
-  if (s.length > 1000) s = s.substring(0, 1000);
+  var s = String(val).trim().slice(0, max || 1000);
+  if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) return "'" + s;
   return s;
 }
 
-function deleteEntry(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.rowIndex && d.rowIndex !== 0) return {status: 'error', message: 'Row index is required'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(d.project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-  var sheetRow = parseInt(d.rowIndex) + 2;
-  if (sheetRow < 2 || sheetRow > sheet.getLastRow()) return {status: 'error', message: 'Invalid row'};
-  sheet.deleteRow(sheetRow);
-  return {status: 'success', message: 'Entry deleted'};
+// ===== Projects =====
+
+function isProject_(name) { return !!name && name.charAt(0) !== '_' && SYSTEM_SHEETS.indexOf(name) === -1; }
+function projectSheets_() { return book_().getSheets().filter(function (s) { return isProject_(s.getName()); }); }
+
+function projectSheet_(name) {
+  var sheet = isProject_(name) ? book_().getSheetByName(name) : null;
+  need_(sheet, 'Project not found');
+  return sheet;
 }
 
-function editEntry(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.rowIndex && d.rowIndex !== 0) return {status: 'error', message: 'Row index is required'};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(d.project);
-  if (!sheet) return {status: 'error', message: 'Project not found'};
-  var sheetRow = parseInt(d.rowIndex) + 2;
-  if (sheetRow < 2 || sheetRow > sheet.getLastRow()) return {status: 'error', message: 'Invalid row'};
-  var lastCol = sheet.getLastColumn();
-  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  for (var i = 0; i < headers.length; i++) {
-    var h = headers[i];
-    if (h === 'Date' && d.date !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.date));
-    else if (h === 'Time' && d.time !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.time));
-    else if (h === 'Species' && d.species !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.species));
-    else if (h === 'Count' && d.count !== undefined) sheet.getRange(sheetRow, i + 1).setValue(parseInt(d.count) || 1);
-    else if (h === 'Behavior' && d.behavior !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.behavior));
-    else if (h === 'Notes' && d.notes !== undefined) sheet.getRange(sheetRow, i + 1).setValue(sanitizeInput(d.notes));
-  }
-  return {status: 'success', message: 'Entry updated'};
-}
-
-// ===== Config (stored in _config sheet) =====
-
-function getConfigSheet() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName('_config');
+function systemSheet_(name, headers) {
+  var sheet = book_().getSheetByName(name);
   if (!sheet) {
-    sheet = ss.insertSheet('_config');
-    sheet.appendRow(['Project', 'Key', 'Value']);
-    sheet.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sheet = book_().insertSheet(name);
+    sheet.appendRow(headers);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
   }
   return sheet;
 }
 
-function getConfig(project, key) {
-  if (!project || !key) return {status: 'error', message: 'Project and key are required'};
-  var sheet = getConfigSheet();
+function rows_(sheet, width) {
   var last = sheet.getLastRow();
-  if (last <= 1) return {status: 'success', value: ''};
-  var data = sheet.getRange(1, 1, last, 3).getValues();
-  for (var i = 1; i < data.length; i++) {
-    if (data[i][0] === project && data[i][1] === key) {
-      return {status: 'success', value: data[i][2] || ''};
-    }
-  }
-  return {status: 'success', value: ''};
+  return last > 1 ? sheet.getRange(2, 1, last - 1, width).getValues() : [];
 }
 
-function saveConfig(project, key, value) {
-  if (!project || !key) return {status: 'error', message: 'Project and key are required'};
-  var sheet = getConfigSheet();
+function getProjects_() {
+  return projectSheets_().map(function (s) { return { name: s.getName(), entries: Math.max(0, s.getLastRow() - 1) }; });
+}
+
+function createProject_(d) {
+  var name = String(d.name || '').trim();
+  need_(name && name.length <= 80, 'Project name is required');
+  need_(!/['*?\/\\\[\]:]/.test(name), "Name cannot contain ' * ? / \\ [ ] :");
+  need_(isProject_(name), 'That name is reserved');
+  return locked_(function () {
+    need_(!book_().getSheetByName(name), 'Project already exists');
+    var sheet = systemSheet_(name, ALL_HEADERS);
+    systemSheet_('_PROJECTS', ['Project Name', 'Created Date', 'Status'])
+      .appendRow([cell_(name), Utilities.formatDate(new Date(), zone_(), 'yyyy-MM-dd'), 'Active']);
+    return { name: sheet.getName() };
+  });
+}
+
+function headers_(sheet) {
+  var n = sheet.getLastColumn();
+  return n ? sheet.getRange(1, 1, 1, n).getValues()[0].map(String) : [];
+}
+
+// Adds missing columns, and gives every row a unique ID including rows typed straight into the sheet.
+function ensureColumns_(sheet) {
+  var headers = headers_(sheet);
+  var missing = ALL_HEADERS.filter(function (h) { return headers.indexOf(h) === -1; });
+  if (missing.length) {
+    if (sheet.getMaxColumns() < headers.length + missing.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length + missing.length - sheet.getMaxColumns());
+    }
+    sheet.getRange(1, headers.length + 1, 1, missing.length).setValues([missing]).setFontWeight('bold');
+    headers = headers.concat(missing);
+  }
   var last = sheet.getLastRow();
-  if (last > 1) {
-    var data = sheet.getRange(1, 1, last, 3).getValues();
-    for (var i = 1; i < data.length; i++) {
-      if (data[i][0] === project && data[i][1] === key) {
-        sheet.getRange(i + 1, 3).setValue(value || '');
-        return {status: 'success', message: 'Config updated'};
-      }
-    }
-  }
-  sheet.appendRow([project, key, value || '']);
-  return {status: 'success', message: 'Config saved'};
+  if (last < 2) return headers;
+  var range = sheet.getRange(2, headers.indexOf('Record ID') + 1, last - 1, 1);
+  var ids = range.getValues(), seen = {}, changed = false;
+  ids.forEach(function (r) {
+    if (!r[0] || seen[r[0]]) { r[0] = Utilities.getUuid(); changed = true; }
+    seen[r[0]] = true;
+  });
+  if (changed) range.setValues(ids);
+  return headers;
 }
 
-// ===== Video Upload =====
-
-function getOrCreateFolder(parent, name) {
-  var folders = parent.getFoldersByName(name);
-  if (folders.hasNext()) return folders.next();
-  return parent.createFolder(name);
+function customFields_(headers) {
+  return headers.filter(function (h) { return h && ALL_HEADERS.indexOf(h) === -1; });
 }
 
-var DRIVE_ROOT_ID = '1tmK2SCehuJj2resEe3HJlXT4PL9Qm71V';
-
-function getProjectRootFolder(projectName) {
-  var rootFolder = DriveApp.getFolderById(DRIVE_ROOT_ID);
-  return getOrCreateFolder(rootFolder, projectName);
-}
-
-// Prepare a large-file upload: create folders, return OAuth token + folder ID
-function initUpload(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.species) return {status: 'error', message: 'Species is required'};
-  if (!d.date) return {status: 'error', message: 'Date is required'};
-  try {
-    var projectFolder = getProjectRootFolder(d.project);
-    var dateFolder = getOrCreateFolder(projectFolder, d.date);
-    var speciesFolder = getOrCreateFolder(dateFolder, d.species);
-    var mimeType = d.mimeType || 'video/mp4';
-    var isImage = mimeType.indexOf('image/') === 0;
-    var mediaSubfolder = getOrCreateFolder(speciesFolder, isImage ? 'Images' : 'Videos');
-    return {
-      status: 'success',
-      folderId: mediaSubfolder.getId(),
-      token: ScriptApp.getOAuthToken()
-    };
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
-}
-
-// Log an entry after a direct-to-Drive upload completed
-function finalizeUpload(d) {
-  if (!d.fileId) return {status: 'error', message: 'fileId is required'};
-  try {
-    var file = DriveApp.getFileById(d.fileId);
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    var driveLink = file.getUrl();
-    addEntry({
-      action: 'add',
-      project: d.project,
-      date: d.date,
-      time: d.time || '',
-      species: d.species,
-      count: d.count || 1,
-      behavior: d.behavior || '',
-      feedingOn: '',
-      latitude: d.latitude || '',
-      longitude: d.longitude || '',
-      locationName: d.locationName || '',
-      mediaLink: driveLink,
-      notes: d.notes || '',
-      customFields: d.customFields || {},
-      featured: d.featured || false
+function readRows_(sheet) {
+  var headers = locked_(function () { return ensureColumns_(sheet); });
+  var tz = zone_(), out = [];
+  rows_(sheet, headers.length).forEach(function (r) {
+    if (!r[0] && !r[2] && !r[headers.indexOf('Class')]) return;
+    var row = {};
+    headers.forEach(function (h, j) {
+      if (h) row[h] = r[j] instanceof Date ? Utilities.formatDate(r[j], tz, "yyyy-MM-dd'T'HH:mm:ss") : r[j];
     });
-    return {status: 'success', driveLink: driveLink};
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
+    out.push(row);
+  });
+  return { headers: headers, rows: out };
 }
 
-function uploadVideo(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.species) return {status: 'error', message: 'Species is required'};
-  if (!d.fileData) return {status: 'error', message: 'No file data'};
-  if (!d.date) return {status: 'error', message: 'Date is required'};
+function readProject_(d) {
+  var r = readRows_(projectSheet_(d.project));
+  return { data: r.rows, customFields: customFields_(r.headers), deployments: deployments_(d.project), species: species_() };
+}
 
-  try {
-    var projectFolder = getProjectRootFolder(d.project);
-    var dateFolder = getOrCreateFolder(projectFolder, d.date);
-    var speciesFolder = getOrCreateFolder(dateFolder, d.species);
+function addField_(d) {
+  var name = String(d.fieldName || '').trim().replace(/^[=+\-@]+/, '').slice(0, 40);
+  need_(name, 'Field name is required');
+  return locked_(function () {
+    var sheet = projectSheet_(d.project), headers = ensureColumns_(sheet);
+    need_(!headers.some(function (h) { return h.toLowerCase() === name.toLowerCase(); }), 'Field "' + name + '" already exists');
+    if (sheet.getMaxColumns() <= headers.length) sheet.insertColumnAfter(sheet.getMaxColumns());
+    sheet.getRange(1, headers.length + 1).setValue(name).setFontWeight('bold');
+    return { name: name };
+  });
+}
 
-    var mimeType = d.mimeType || 'video/mp4';
-    var isImage = mimeType.indexOf('image/') === 0;
-    var mediaSubfolder = getOrCreateFolder(speciesFolder, isImage ? 'Images' : 'Videos');
+function removeField_(d) {
+  need_(ALL_HEADERS.indexOf(d.fieldName) === -1, 'Cannot remove a standard field');
+  return locked_(function () {
+    var sheet = projectSheet_(d.project), i = headers_(sheet).indexOf(d.fieldName);
+    need_(i >= 0, 'Field not found');
+    sheet.deleteColumn(i + 1);
+  });
+}
 
-    var blob = Utilities.newBlob(Utilities.base64Decode(d.fileData), mimeType, d.fileName || (isImage ? 'image.jpg' : 'video.mp4'));
-    var file = mediaSubfolder.createFile(blob);
-    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    var driveLink = file.getUrl();
+// ===== Records =====
 
-    var entryResult = addEntry({
-      action: 'add',
-      project: d.project,
-      date: d.date,
-      time: d.time || '',
-      species: d.species,
-      count: d.count || 1,
-      behavior: d.behavior || '',
-      feedingOn: '',
-      latitude: d.latitude || '',
-      longitude: d.longitude || '',
-      locationName: d.locationName || '',
-      mediaLink: driveLink,
-      notes: d.notes || '',
-      customFields: d.customFields || {},
-      featured: d.featured || false
+function checkEntry_(e) {
+  need_(e && /^[\w-]{8,64}$/.test(e.recordId || ''), 'Record ID is missing');
+  need_(!e.date || SnapStats.normalizeDate(e.date), 'Date is not valid');
+  need_(!e.time || SnapStats.normalizeTime(e.time), 'Time is not valid');
+  need_(CLASSES.indexOf(e.cls || 'animal') >= 0, 'Class is not valid');
+  need_((e.cls || 'animal') !== 'animal' || (e.species && e.date), 'Species and date are required');
+  need_(!e.mediaLink || SnapReport.safeUrl(e.mediaLink), 'Media link must start with http:// or https://');
+}
+
+function entryRow_(headers, e) {
+  return headers.map(function (h) {
+    if (h === 'Count') { var n = parseInt(e.count, 10); return isNaN(n) ? ((e.cls || 'animal') === 'animal' ? 1 : 0) : n; }
+    if (h === 'Timestamp') return new Date().toISOString();
+    if (h === 'Featured') return e.featured ? 'Yes' : '';
+    if (h === 'Class') return e.cls || 'animal';
+    if (h === 'Date') return SnapStats.normalizeDate(e.date);
+    if (h === 'Time') return SnapStats.normalizeTime(e.time);
+    if (ENTRY_KEYS[h]) return cell_(e[ENTRY_KEYS[h]]);
+    return cell_((e.customFields || {})[h]);
+  });
+}
+
+// Safe to repeat: an entry whose record ID is already stored is reported as saved, not written twice.
+function addEntries_(project, entries) {
+  need_(entries && entries.length && entries.length <= 200, 'Between 1 and 200 entries are required');
+  entries.forEach(checkEntry_);
+  return locked_(function () {
+    var sheet = projectSheet_(project), headers = ensureColumns_(sheet);
+    var idCol = headers.indexOf('Record ID') + 1, last = sheet.getLastRow(), have = {};
+    if (last > 1) sheet.getRange(2, idCol, last - 1, 1).getValues().forEach(function (r) { have[r[0]] = true; });
+    var rows = [];
+    entries.forEach(function (e) {
+      if (!have[e.recordId]) { rows.push(entryRow_(headers, e)); have[e.recordId] = true; }
     });
-
-    return {status: 'success', message: 'Uploaded to Drive', driveLink: driveLink, folder: d.date + '/' + d.species + '/' + (isImage ? 'Images' : 'Videos')};
-  } catch (err) {
-    return {status: 'error', message: 'Upload failed: ' + err.toString()};
-  }
-}
-
-// ===== Email Report =====
-
-function sendReportEmail(d) {
-  if (!d.emails || !d.emails.length) return {status: 'error', message: 'No recipients specified'};
-  if (!d.subject) return {status: 'error', message: 'Subject is required'};
-  var emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  for (var e = 0; e < d.emails.length; e++) {
-    if (!emailRegex.test(d.emails[e])) return {status: 'error', message: 'Invalid email: ' + d.emails[e]};
-  }
-  if (d.emails.length > 10) return {status: 'error', message: 'Maximum 10 recipients allowed'};
-  var body = d.htmlBody || '<p>No report content available.</p>';
-  var attachment = null;
-  if (d.attachmentHtml) {
-    try {
-      attachment = Utilities.newBlob(d.attachmentHtml, 'text/html', d.attachmentName || 'SnapWild_Report.html');
-    } catch (e) {
-      // attachment creation failed — send without it
+    if (rows.length) {
+      if (sheet.getMaxRows() < last + rows.length) sheet.insertRowsAfter(sheet.getMaxRows(), last + rows.length - sheet.getMaxRows());
+      sheet.getRange(last + 1, 1, rows.length, headers.length).setValues(rows);
     }
-  }
-  var errors = [];
-  for (var i = 0; i < d.emails.length; i++) {
-    try {
-      var opts = { to: d.emails[i], subject: d.subject, htmlBody: body };
-      if (attachment) opts.attachments = [attachment];
-      MailApp.sendEmail(opts);
-    } catch (err) {
-      errors.push(d.emails[i] + ': ' + err.toString());
-    }
-  }
-  if (errors.length) return {status: 'error', message: 'Failed for: ' + errors.join('; ')};
-  return {status: 'success', message: 'Sent to ' + d.emails.length + ' recipient(s)'};
+    return { saved: entries.map(function (e) { return e.recordId; }) };
+  });
 }
 
-// ===== Scheduled Reports =====
-
-// ===== AUTO EMAILS sheet helpers =====
-
-var AUTO_EMAIL_HEADERS = [
-  'Project', 'Schedule Type', 'Email Recipients',
-  'Weekday', 'Day of Month', 'Month', 'Send Time', 'Last Sent'
-];
-
-function getAutoEmailSheet() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName('AUTO EMAILS');
-  if (!sheet) {
-    sheet = ss.insertSheet('AUTO EMAILS');
-    sheet.appendRow(AUTO_EMAIL_HEADERS);
-    var hdr = sheet.getRange(1, 1, 1, AUTO_EMAIL_HEADERS.length);
-    hdr.setFontWeight('bold');
-    hdr.setBackground('#1B7A5A');
-    hdr.setFontColor('#FFFFFF');
-    sheet.setFrozenRows(1);
-    sheet.setColumnWidth(3, 280);  // Email Recipients
-    sheet.setColumnWidth(1, 160);  // Project
-  }
-  return sheet;
-}
-
-var WEEKDAY_NAMES = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-var MONTH_NAMES = ['January','February','March','April','May','June',
-                   'July','August','September','October','November','December'];
-
-function autoEmailRowForProject_(sheet, project, type) {
+function findRow_(sheet, headers, id) {
+  need_(id, 'Record ID is missing');
   var last = sheet.getLastRow();
-  if (last <= 1) return -1;
-  var data = sheet.getRange(2, 1, last - 1, 2).getValues();
-  for (var i = 0; i < data.length; i++) {
-    if (data[i][0] === project && data[i][1] === type) return i + 2;
+  var ids = last > 1 ? sheet.getRange(2, headers.indexOf('Record ID') + 1, last - 1, 1).getValues() : [];
+  for (var i = 0; i < ids.length; i++) if (ids[i][0] === id) return i + 2;
+  throw new Error('That record no longer exists. Refresh and try again.');
+}
+
+function deleteEntry_(d) {
+  return locked_(function () {
+    var sheet = projectSheet_(d.project), headers = headers_(sheet), row = findRow_(sheet, headers, d.recordId);
+    var values = sheet.getRange(row, 1, 1, headers.length).getDisplayValues()[0], kept = {};
+    headers.forEach(function (h, i) { if (values[i]) kept[h] = values[i]; });
+    systemSheet_('_deleted', ['Deleted At', 'Project', 'Record']).appendRow([new Date().toISOString(), cell_(d.project), JSON.stringify(kept)]);
+    sheet.deleteRow(row);
+  });
+}
+
+function editEntry_(d) {
+  return locked_(function () {
+    var sheet = projectSheet_(d.project), headers = headers_(sheet), row = findRow_(sheet, headers, d.recordId), e = d.changes || {};
+    need_(e.date === undefined || SnapStats.normalizeDate(e.date), 'Date is not valid');
+    need_(!e.time || SnapStats.normalizeTime(e.time), 'Time is not valid');
+    need_(e.species === undefined || String(e.species).trim(), 'Species is required');
+    need_(e.cls === undefined || CLASSES.indexOf(e.cls) >= 0, 'Class is not valid');
+    var rows = [row], eventCol = headers.indexOf('Event ID'), event = sheet.getRange(row, eventCol + 1).getValue();
+    if (d.wholeEvent && event) {
+      rows_(sheet, headers.length).forEach(function (r, i) { if (r[eventCol] === event && i + 2 !== row) rows.push(i + 2); });
+    }
+    ['date', 'time', 'timeSource', 'species', 'count', 'behavior', 'locationName', 'notes', 'cls'].forEach(function (k, i) {
+      if (e[k] === undefined) return;
+      var h = k === 'count' ? 'Count' : Object.keys(ENTRY_KEYS).filter(function (x) { return ENTRY_KEYS[x] === k; })[0];
+      var value = k === 'count' ? Math.max(1, parseInt(e[k], 10) || 1) : cell_(e[k]);
+      (i < 3 ? [row] : rows).forEach(function (n) { sheet.getRange(n, headers.indexOf(h) + 1).setValue(value); });
+    });
+  });
+}
+
+// ===== Media =====
+
+function folder_(parent, name) {
+  name = String(name).replace(/[\/\\]/g, '-').trim() || 'Unsorted';
+  var it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+function mediaFolder_(project, e, mime) {
+  projectSheet_(project);
+  return locked_(function () {
+    var root = folder_(DriveApp.getFolderById(DRIVE_ROOT_ID), project);
+    var label = (e.cls || 'animal') === 'animal' ? e.species : e.cls;
+    return folder_(folder_(folder_(root, e.date), label), mime.indexOf('image/') === 0 ? 'Images' : 'Videos');
+  });
+}
+
+function mime_(m) { return /^(image|video)\/[\w.+-]+$/.test(m || '') ? m : 'application/octet-stream'; }
+
+function recordExists_(project, id) {
+  var sheet = projectSheet_(project), headers = headers_(sheet);
+  if (headers.indexOf('Record ID') < 0) return false;
+  try { findRow_(sheet, headers, id); return true; } catch (e) { return false; }
+}
+
+function uploadSmall_(d) {
+  var e = d.entry;
+  checkEntry_(e);
+  if (recordExists_(d.project, e.recordId)) return { saved: [e.recordId] };
+  var mime = mime_(d.mimeType), folder = mediaFolder_(d.project, e, mime);
+  // The name contains the record ID, so a retry finds the file from the first attempt.
+  var existing = folder.getFilesByName(e.fileName);
+  var file = existing.hasNext() ? existing.next() : folder.createFile(Utilities.newBlob(Utilities.base64Decode(d.fileData), mime, e.fileName));
+  e.mediaLink = file.getUrl();
+  return addEntries_(d.project, [e]);
+}
+
+function upload_(id, value) {
+  var props = PropertiesService.getScriptProperties(), key = 'up_' + id;
+  if (value === null) { props.deleteProperty(key); return null; }
+  if (value) { props.setProperty(key, JSON.stringify(value)); return value; }
+  var v = props.getProperty(key);
+  return v ? JSON.parse(v) : null;
+}
+
+function drivePut_(up, headers, bytes) {
+  var opts = { method: 'put', headers: headers, muteHttpExceptions: true, followRedirects: false };
+  if (bytes) { opts.payload = bytes; opts.contentType = up.mime; }
+  var res = UrlFetchApp.fetch(up.uri, opts), code = res.getResponseCode();
+  if (code === 200 || code === 201) return { fileId: JSON.parse(res.getContentText()).id };
+  if (code === 308) {
+    var h = res.getHeaders(), m = String(h.Range || h.range || '').match(/-(\d+)$/);
+    return { offset: m ? +m[1] + 1 : 0 };
   }
-  return -1;
+  return { gone: code === 404 || code === 410, error: 'Drive refused the upload (' + code + ')' };
 }
 
-function readAutoEmailRow_(row) {
-  var sheet = getAutoEmailSheet();
-  var vals = sheet.getRange(row, 1, 1, AUTO_EMAIL_HEADERS.length).getValues()[0];
-  return {
-    project:    vals[0],
-    type:       vals[1].toLowerCase(),
-    emails:     vals[2],
-    weekday:    vals[3],
-    dayOfMonth: parseInt(vals[4]) || 1,
-    month:      vals[5],
-    sendTime:   vals[6],
-    lastSent:   vals[7]
-  };
-}
-
-function allAutoEmailRows_() {
-  var sheet = getAutoEmailSheet();
-  var last = sheet.getLastRow();
-  if (last <= 1) return [];
-  var data = sheet.getRange(2, 1, last - 1, AUTO_EMAIL_HEADERS.length).getValues();
-  return data.map(function(r) {
-    return {
-      project:    r[0],
-      type:       String(r[1]).toLowerCase(),
-      emails:     r[2],
-      weekday:    r[3],
-      dayOfMonth: parseInt(r[4]) || 1,
-      month:      r[5],
-      sendTime:   r[6]
-    };
-  }).filter(function(r) { return r.project && r.type; });
-}
-
-function setupSchedule(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  if (!d.type || (d.type !== 'weekly' && d.type !== 'monthly' && d.type !== 'yearly')) {
-    return {status: 'error', message: 'type must be weekly, monthly or yearly'};
+// The Drive upload address stays on the server; the app only ever sees how many bytes have arrived.
+function startUpload_(d) {
+  var e = d.entry;
+  checkEntry_(e);
+  need_(d.size > 0, 'File is empty');
+  if (recordExists_(d.project, e.recordId)) return { saved: true };
+  purgeUploads_();
+  var up = upload_(e.recordId);
+  if (up && up.fileId) return { complete: true };
+  if (up && up.size === d.size) {
+    var state = drivePut_(up, { 'Content-Range': 'bytes */' + up.size });
+    if (state.fileId) { up.fileId = state.fileId; upload_(e.recordId, up); return { complete: true }; }
+    if (state.offset !== undefined) return { offset: state.offset };
   }
+  var mime = mime_(d.mimeType), folder = mediaFolder_(d.project, e, mime);
+  var res = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(d.size) },
+    payload: JSON.stringify({ name: e.fileName, parents: [folder.getId()] })
+  });
+  need_(res.getResponseCode() === 200, 'Could not start the Drive upload (' + res.getResponseCode() + ')');
+  var h = res.getHeaders();
+  upload_(e.recordId, { uri: h.Location || h.location, size: d.size, mime: mime, at: Date.now() });
+  return { offset: 0 };
+}
+
+function uploadChunk_(d) {
+  var up = upload_(d.recordId);
+  need_(up, 'Upload session not found');
+  if (up.fileId) return { complete: true };
+  var bytes = Utilities.base64Decode(d.data);
+  var r = drivePut_(up, { 'Content-Range': 'bytes ' + d.offset + '-' + (d.offset + bytes.length - 1) + '/' + up.size }, bytes);
+  if (r.fileId) { up.fileId = r.fileId; upload_(d.recordId, up); return { complete: true }; }
+  if (r.gone) upload_(d.recordId, null);
+  need_(!r.error, r.error);
+  return { offset: r.offset };
+}
+
+function finishUpload_(d) {
+  var e = d.entry;
+  checkEntry_(e);
+  if (recordExists_(d.project, e.recordId)) { upload_(e.recordId, null); return { saved: [e.recordId] }; }
+  var up = upload_(e.recordId);
+  need_(up && up.fileId, 'The file has not finished uploading');
+  e.mediaLink = DriveApp.getFileById(up.fileId).getUrl();
+  var out = addEntries_(d.project, [e]);
+  upload_(e.recordId, null);
+  return out;
+}
+
+// Drive drops unfinished uploads after a week.
+function purgeUploads_() {
+  var props = PropertiesService.getScriptProperties(), all = props.getProperties();
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('up_') === 0 && Date.now() - (JSON.parse(all[k]).at || 0) > 7 * 86400000) props.deleteProperty(k);
+  });
+}
+
+function mediaIds_(sheet) {
+  var headers = headers_(sheet), col = headers.indexOf('Media Link') + 1, last = sheet.getLastRow();
+  if (!col || last < 2) return [];
+  return sheet.getRange(2, col, last - 1, 1).getValues().map(function (r) { return SnapReport.driveId(r[0]); }).filter(Boolean);
+}
+
+function thumbnail_(id) {
+  var cache = CacheService.getScriptCache(), hit = cache.get('th_' + id);
+  if (hit) return hit;
   try {
-    var sheet = getAutoEmailSheet();
-    var typeLabel = d.type.charAt(0).toUpperCase() + d.type.slice(1);
-    var hour = parseInt(d.hour) || 8;
-    var minute = parseInt(d.minute) || 0;
-    var sendTime = String(hour).padStart(2,'0') + ':' + String(minute).padStart(2,'0');
-
-    var weekday = '';
-    if (d.type === 'weekly') {
-      weekday = WEEKDAY_NAMES[parseInt(d.dayOfWeek) || 1];
-    }
-    var dayOfMonth = (d.type !== 'weekly') ? (parseInt(d.dayOfMonth) || 1) : '';
-    var monthName = (d.type === 'yearly') ? (MONTH_NAMES[(parseInt(d.month) || 1) - 1]) : '';
-
-    // Read existing emails for this row (preserve them if not updating)
-    var emails = d.emails || '';
-    var existingRow = autoEmailRowForProject_(sheet, d.project, typeLabel);
-    if (!emails && existingRow > 0) {
-      emails = sheet.getRange(existingRow, 3).getValue();
-    }
-
-    var newRow = [d.project, typeLabel, emails, weekday, dayOfMonth, monthName, sendTime, ''];
-
-    if (existingRow > 0) {
-      sheet.getRange(existingRow, 1, 1, AUTO_EMAIL_HEADERS.length).setValues([newRow]);
-    } else {
-      sheet.appendRow(newRow);
-    }
-
-    ensureDailyTrigger_();
-    return {status: 'success', message: 'Schedule saved to AUTO EMAILS sheet'};
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
+    var blob = DriveApp.getFileById(id).getThumbnail();
+    if (!blob) return '';
+    var uri = 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    if (uri.length < 95000) cache.put('th_' + id, uri, 21600);
+    return uri;
+  } catch (e) { return ''; }
 }
 
-function removeSchedule(d) {
-  if (!d.project || !d.type) return {status: 'error', message: 'project and type required'};
-  try {
-    var sheet = getAutoEmailSheet();
-    var typeLabel = d.type.charAt(0).toUpperCase() + d.type.slice(1);
-    var rowIdx = autoEmailRowForProject_(sheet, d.project, typeLabel);
-    if (rowIdx > 0) sheet.deleteRow(rowIdx);
-    return {status: 'success', message: 'Schedule removed'};
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
+// Only files recorded in the project can be previewed.
+function thumbs_(d) {
+  var allowed = {}, out = {};
+  mediaIds_(projectSheet_(d.project)).forEach(function (id) { allowed[id] = true; });
+  (d.ids || []).slice(0, 12).forEach(function (id) { if (allowed[id]) out[id] = thumbnail_(id); });
+  return { thumbs: out };
 }
 
-function getSchedule(d) {
-  if (!d.project) return {status: 'error', message: 'Project is required'};
-  try {
-    var sheet = getAutoEmailSheet();
-    var last = sheet.getLastRow();
-    var result = {};
-    if (last > 1) {
-      var data = sheet.getRange(2, 1, last - 1, AUTO_EMAIL_HEADERS.length).getValues();
-      data.forEach(function(r) {
-        if (r[0] !== d.project) return;
-        var type = String(r[1]).toLowerCase();
-        var timeParts = String(r[6] || '08:00').split(':');
-        var dow = WEEKDAY_NAMES.indexOf(r[3]);
-        result[type] = {
-          project:    r[0],
-          type:       type,
-          emails:     r[2],
-          dayOfWeek:  dow >= 0 ? dow : 1,
-          dayOfMonth: parseInt(r[4]) || 1,
-          month:      MONTH_NAMES.indexOf(r[5]) + 1 || 1,
-          hour:       parseInt(timeParts[0]) || 8,
-          minute:     parseInt(timeParts[1]) || 0
-        };
-      });
-    }
-    return {status: 'success', schedules: result};
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
+// ===== Camera deployments and species =====
+
+var DEPLOYMENT_HEADERS = ['Deployment ID', 'Project', 'Station', 'Latitude', 'Longitude', 'Camera', 'Start', 'End', 'Faults', 'Habitat', 'Treatment', 'Date Format', 'Notes'];
+var DEPLOYMENT_KEYS = ['id', 'project', 'station', 'latitude', 'longitude', 'camera', 'start', 'end', 'faults', 'habitat', 'treatment', 'dateFormat', 'notes'];
+function deploymentSheet_() { return systemSheet_('_deployments', DEPLOYMENT_HEADERS); }
+
+function deployments_(project) {
+  var tz = zone_();
+  return rows_(deploymentSheet_(), DEPLOYMENT_HEADERS.length).filter(function (r) { return r[1] === project; }).map(function (r) {
+    var o = {};
+    DEPLOYMENT_KEYS.forEach(function (k, i) { o[k] = r[i] instanceof Date ? Utilities.formatDate(r[i], tz, 'yyyy-MM-dd') : (typeof r[i] === 'number' ? r[i] : String(r[i])); });
+    return o;
+  });
 }
 
-function saveAutoEmails(d) {
-  if (!d.project || !d.emails) return {status: 'error', message: 'project and emails required'};
-  try {
-    var sheet = getAutoEmailSheet();
-    var last = sheet.getLastRow();
-    var updated = false;
-    if (last > 1) {
-      var data = sheet.getRange(2, 1, last - 1, 1).getValues();
-      for (var i = 0; i < data.length; i++) {
-        if (data[i][0] === d.project) {
-          sheet.getRange(i + 2, 3).setValue(d.emails);
-          updated = true;
-        }
-      }
-    }
-    return {status: 'success', updated: updated};
-  } catch (err) {
-    return {status: 'error', message: err.toString()};
-  }
+function upsert_(sheet, id, row) {
+  var i = rows_(sheet, 1).map(function (r) { return r[0]; }).indexOf(id);
+  if (i >= 0) sheet.getRange(i + 2, 1, 1, row.length).setValues([row]);
+  else sheet.appendRow(row);
 }
 
-// Called by time-based trigger every hour
+function removeRow_(sheet, id) {
+  var i = rows_(sheet, 1).map(function (r) { return r[0]; }).indexOf(id);
+  if (i >= 0) sheet.deleteRow(i + 2);
+}
+
+function saveDeployment_(d) {
+  projectSheet_(d.project);
+  var x = d.deployment || {};
+  need_(String(x.station || '').trim(), 'Station name is required');
+  need_(SnapStats.normalizeDate(x.start), 'Start date is required');
+  need_(!x.end || SnapStats.normalizeDate(x.end) >= SnapStats.normalizeDate(x.start), 'End date is before the start date');
+  var lat = x.latitude === '' || x.latitude === undefined ? '' : Number(x.latitude), lng = x.longitude === '' || x.longitude === undefined ? '' : Number(x.longitude);
+  need_((lat === '') === (lng === ''), 'Enter both latitude and longitude, or neither');
+  need_(lat === '' || (Math.abs(lat) <= 90 && Math.abs(lng) <= 180), 'Coordinates are not valid');
+  x.id = x.id || Utilities.getUuid(); x.project = d.project; x.latitude = lat; x.longitude = lng;
+  return locked_(function () {
+    upsert_(deploymentSheet_(), x.id, DEPLOYMENT_KEYS.map(function (k) { return typeof x[k] === 'number' ? x[k] : cell_(x[k]); }));
+    return { deployments: deployments_(d.project) };
+  });
+}
+
+function deleteDeployment_(d) {
+  return locked_(function () {
+    need_(deployments_(d.project).some(function (x) { return x.id === d.id; }), 'Deployment not found');
+    removeRow_(deploymentSheet_(), d.id);
+    return { deployments: deployments_(d.project) };
+  });
+}
+
+function speciesSheet_() { return systemSheet_('_species', ['Common Name', 'Scientific Name', 'Also Written As']); }
+function species_() {
+  return rows_(speciesSheet_(), 3).filter(function (r) { return r[0]; }).map(function (r) {
+    return { common: String(r[0]), scientific: String(r[1]), aliases: String(r[2]).split(';').map(function (s) { return s.trim(); }).filter(Boolean) };
+  });
+}
+
+function saveSpecies_(d) {
+  var s = d.species || {}, name = String(s.common || '').trim();
+  need_(name, 'Common name is required');
+  return locked_(function () {
+    if (d.previous && d.previous !== name) removeRow_(speciesSheet_(), d.previous);
+    upsert_(speciesSheet_(), name, [cell_(name), cell_(s.scientific), cell_((s.aliases || []).join('; '))]);
+    return { species: species_() };
+  });
+}
+
+function deleteSpecies_(d) {
+  return locked_(function () { removeRow_(speciesSheet_(), d.common); return { species: species_() }; });
+}
+
+// ===== Email =====
+
+var AUTO_HEADERS = ['Project', 'Schedule Type', 'Email Recipients', 'Weekday', 'Day of Month', 'Month', 'Send Time', 'Last Sent'];
+var WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function autoSheet_() { return systemSheet_('AUTO EMAILS', AUTO_HEADERS); }
+
+function schedules_() {
+  var sheet = autoSheet_(), last = sheet.getLastRow();
+  if (last < 2) return [];
+  // Display values: Sheets turns a typed "08:00" into a date object.
+  return sheet.getRange(2, 1, last - 1, AUTO_HEADERS.length).getDisplayValues().map(function (r, i) {
+    var t = SnapStats.normalizeTime(r[6]) || '08:00';
+    return { row: i + 2, project: r[0], type: r[1].toLowerCase(), emails: parseEmails_(r[2]), dayOfWeek: Math.max(0, WEEKDAYS.indexOf(r[3])),
+      dayOfMonth: parseInt(r[4], 10) || 1, month: Math.max(0, MONTHS.indexOf(r[5])) + 1, hour: +t.slice(0, 2), minute: +t.slice(3, 5), lastSent: r[7] };
+  });
+}
+
+function parseEmails_(v) {
+  return (Array.isArray(v) ? v : String(v || '').split(/[,;]/)).map(function (s) { return String(s).trim(); }).filter(Boolean);
+}
+
+function configSheet_() { return systemSheet_('_config', ['Project', 'Key', 'Value']); }
+function emailList_(project) {
+  var hit = rows_(configSheet_(), 3).filter(function (r) { return r[0] === project && r[1] === 'emailList'; })[0];
+  return hit ? parseEmails_(hit[2]) : [];
+}
+
+function getEmailSettings_(d) {
+  projectSheet_(d.project);
+  var out = {};
+  schedules_().forEach(function (s) { if (s.project === d.project) out[s.type] = s; });
+  return { emails: emailList_(d.project), schedules: out };
+}
+
+function saveEmailList_(d) {
+  projectSheet_(d.project);
+  var emails = parseEmails_(d.emails);
+  need_(emails.length <= MAX_RECIPIENTS, 'At most ' + MAX_RECIPIENTS + ' recipients are allowed');
+  emails.forEach(function (e) { need_(/^[^\s@,;=]+@[^\s@,;]+\.[^\s@,;]+$/.test(e), 'Invalid email: ' + e); });
+  return locked_(function () {
+    var sheet = configSheet_(), i = -1;
+    rows_(sheet, 2).forEach(function (r, n) { if (r[0] === d.project && r[1] === 'emailList') i = n + 2; });
+    if (i > 0) sheet.getRange(i, 3).setValue(emails.join(', ')); else sheet.appendRow([d.project, 'emailList', emails.join(', ')]);
+    schedules_().forEach(function (s) { if (s.project === d.project) autoSheet_().getRange(s.row, 3).setValue(emails.join(', ')); });
+    return { emails: emails };
+  });
+}
+
+function clock_() {
+  var p = Utilities.formatDate(new Date(), zone_(), 'yyyy-MM-dd|H|m|u').split('|');
+  return { date: p[0], hour: +p[1], minute: +p[2], weekday: +p[3] % 7, day: +p[0].slice(8), month: +p[0].slice(5, 7), year: +p[0].slice(0, 4) };
+}
+
+function dueToday_(s, now) {
+  if (s.type === 'weekly') return s.dayOfWeek === now.weekday;
+  var lastDay = new Date(Date.UTC(now.year, now.month, 0)).getUTCDate();
+  var day = Math.min(s.dayOfMonth, lastDay) === now.day;
+  return s.type === 'monthly' ? day : s.type === 'yearly' && day && s.month === now.month;
+}
+
+function saveSchedules_(d) {
+  projectSheet_(d.project);
+  var out = locked_(function () {
+    var sheet = autoSheet_(), now = clock_(), emails = emailList_(d.project).join(', ');
+    schedules_().filter(function (s) { return s.project === d.project; }).reverse().forEach(function (s) { sheet.deleteRow(s.row); });
+    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
+      var s = (d.schedules || {})[type];
+      if (!s) return;
+      s = { type: type, dayOfWeek: +s.dayOfWeek || 0, dayOfMonth: +s.dayOfMonth || 1, month: +s.month || 1, hour: +s.hour || 0, minute: +s.minute || 0 };
+      // Saving after today's send time must not trigger an email straight away.
+      var passed = dueToday_(s, now) && now.hour >= s.hour;
+      sheet.appendRow([d.project, type.charAt(0).toUpperCase() + type.slice(1), emails, type === 'weekly' ? WEEKDAYS[s.dayOfWeek] : '',
+        type === 'weekly' ? '' : s.dayOfMonth, type === 'yearly' ? MONTHS[s.month - 1] : '',
+        "'" + ('0' + s.hour).slice(-2) + ':' + ('0' + s.minute).slice(-2), passed ? "'" + now.date : '']);
+    });
+    ensureTrigger_();
+  });
+  return getEmailSettings_(d);
+}
+
+function shiftDate_(date, days) { return SnapStats.dayString(SnapStats.dayNumber(date) + days); }
+
+function period_(type, now) {
+  if (type === 'weekly') { var a = shiftDate_(now.date, -7), b = shiftDate_(now.date, -1); return { from: a, to: b, label: a + ' to ' + b }; }
+  if (type === 'monthly') {
+    var end = shiftDate_(now.date.slice(0, 8) + '01', -1);
+    return { from: end.slice(0, 8) + '01', to: end, label: MONTHS[+end.slice(5, 7) - 1] + ' ' + end.slice(0, 4) };
+  }
+  var y = now.year - 1;
+  return { from: y + '-01-01', to: y + '-12-31', label: String(y) };
+}
+
+// Timer entry point, every hour. Sends once on the due day, at or after the chosen hour.
 function runScheduledReport() {
-  var now = new Date();
-  var today = now.getDate();
-  var currentMonth = now.getMonth() + 1;
-  var currentDayOfWeek = now.getDay();
-  var currentHour = now.getHours();
-
-  var rows = allAutoEmailRows_();
-  rows.forEach(function(sched) {
-    var timeParts = String(sched.sendTime || '08:00').split(':');
-    var schedHour = parseInt(timeParts[0]) || 8;
-    if (Math.abs(currentHour - schedHour) > 1) return;
-
-    var shouldRun = false;
-    var dow = WEEKDAY_NAMES.indexOf(sched.weekday);
-    var mon = MONTH_NAMES.indexOf(sched.month) + 1;
-
-    if (sched.type === 'weekly' && dow === currentDayOfWeek) {
-      shouldRun = true;
-    } else if (sched.type === 'monthly' && sched.dayOfMonth === today) {
-      shouldRun = true;
-    } else if (sched.type === 'yearly' && sched.dayOfMonth === today && mon === currentMonth) {
-      shouldRun = true;
-    }
-    if (shouldRun) {
-      try { sendScheduledReport_(sched); } catch (e) {}
-    }
-  });
-}
-
-function buildSpeciesBarSvgGs_(entries) {
-  var top = entries.slice(0, 10);
-  if (!top.length) return '';
-  var maxVal = top[0][1];
-  var rowH = 30, padL = 155, barAreaW = 290, padR = 45, padTop = 8;
-  var svgH = padTop + top.length * rowH + 8;
-  var svgW = padL + barAreaW + padR;
-  var bars = top.map(function(e, i) {
-    var bw = maxVal > 0 ? Math.round((e[1] / maxVal) * barAreaW) : 0;
-    var y = padTop + i * rowH;
-    var label = e[0].length > 22 ? e[0].slice(0, 21) + '…' : e[0];
-    return '<text x="' + (padL - 8) + '" y="' + (y + 20) + '" text-anchor="end" font-size="12" fill="#444" font-family="Arial,sans-serif">' + label + '</text>' +
-      '<rect x="' + padL + '" y="' + (y + 7) + '" width="' + bw + '" height="16" rx="3" fill="#1B7A5A"/>' +
-      '<text x="' + (padL + bw + 5) + '" y="' + (y + 20) + '" font-size="11" fill="#555" font-family="Arial,sans-serif">' + e[1] + '</text>';
-  }).join('');
-  return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Species Breakdown</h2>' +
-    '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgW + '" height="' + svgH + '" style="max-width:100%">' + bars + '</svg></div>';
-}
-
-function buildDailyChartSvgGs_(obs, dateIdx) {
-  var dateCounts = {};
-  obs.forEach(function(row) {
-    var d = String(row[dateIdx] || '').slice(0, 10);
-    if (d) dateCounts[d] = (dateCounts[d] || 0) + 1;
-  });
-  var dates = Object.keys(dateCounts).sort();
-  if (dates.length < 2) return '';
-  var maxV = 0;
-  dates.forEach(function(d) { if (dateCounts[d] > maxV) maxV = dateCounts[d]; });
-  var W = 520, H = 130, pL = 32, pR = 10, pT = 10, pB = 28;
-  var cW = W - pL - pR, cH = H - pT - pB;
-  var n = dates.length;
-  var slotW = cW / n;
-  var bw = Math.max(3, Math.floor(slotW * 0.7));
-  var bars = dates.map(function(d, i) {
-    var bh = maxV > 0 ? Math.round((dateCounts[d] / maxV) * cH) : 0;
-    var x = Math.round(pL + i * slotW + (slotW - bw) / 2);
-    var y = pT + cH - bh;
-    var lbl = n <= 14 ? d.slice(5) : (i % Math.ceil(n / 10) === 0 ? d.slice(5) : '');
-    return '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + bh + '" rx="2" fill="#1B7A5A"/>' +
-      (lbl ? '<text x="' + (x + bw / 2) + '" y="' + (pT + cH + 16) + '" text-anchor="middle" font-size="9" fill="#888" font-family="Arial,sans-serif">' + lbl + '</text>' : '');
-  }).join('');
-  var yLabels = '';
-  for (var t = 0; t <= 4; t++) {
-    var yv = Math.round(maxV * t / 4);
-    var ypos = pT + cH - Math.round((yv / maxV) * cH);
-    yLabels += '<line x1="' + pL + '" y1="' + ypos + '" x2="' + (pL + cW) + '" y2="' + ypos + '" stroke="#f0f0f0" stroke-width="1"/>' +
-      '<text x="' + (pL - 4) + '" y="' + (ypos + 4) + '" text-anchor="end" font-size="9" fill="#aaa" font-family="Arial,sans-serif">' + yv + '</text>';
-  }
-  return '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Daily Observations</h2>' +
-    '<div style="background:white;border:1px solid #e5e7eb;border-radius:8px;padding:12px 8px;">' +
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" style="max-width:100%">' +
-    yLabels +
-    '<line x1="' + pL + '" y1="' + pT + '" x2="' + pL + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
-    '<line x1="' + pL + '" y1="' + (pT + cH) + '" x2="' + (pL + cW) + '" y2="' + (pT + cH) + '" stroke="#ddd" stroke-width="1"/>' +
-    bars + '</svg></div>';
-}
-
-function sendScheduledReport_(sched) {
-  var emails = String(sched.emails || '').split(',').map(function(e) { return e.trim(); }).filter(Boolean);
-  if (!emails.length) return;
-
-  var now = new Date();
-  var periodLabel, startDate, endDate;
-  if (sched.type === 'weekly') {
-    endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    startDate = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - 6);
-    periodLabel = startDate.toLocaleDateString('en-GB') + ' – ' + endDate.toLocaleDateString('en-GB');
-  } else if (sched.type === 'monthly') {
-    var dm = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    startDate = new Date(dm.getFullYear(), dm.getMonth(), 1);
-    endDate = new Date(dm.getFullYear(), dm.getMonth() + 1, 0);
-    periodLabel = MONTH_NAMES[dm.getMonth()] + ' ' + dm.getFullYear();
-  } else {
-    var yr = now.getFullYear() - 1;
-    startDate = new Date(yr, 0, 1);
-    endDate = new Date(yr, 11, 31);
-    periodLabel = String(yr);
-  }
-
-  // Read observations for the period
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(sched.project);
-  if (!sheet) return;
-  var last = sheet.getLastRow();
-  if (last <= 1) return;
-  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var dateIdx = headers.indexOf('Date');
-  var speciesIdx = headers.indexOf('Species');
-  var countIdx = headers.indexOf('Count');
-  if (dateIdx < 0 || speciesIdx < 0) return;
-
-  var data = sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).getValues();
-  var obs = data.filter(function(row) {
-    var d = new Date(row[dateIdx]);
-    return d >= startDate && d <= endDate;
-  });
-
-  var speciesCounts = {};
-  var totalIndiv = 0;
-  obs.forEach(function(row) {
-    var sp = row[speciesIdx];
-    var cnt = countIdx >= 0 ? (parseInt(row[countIdx]) || 1) : 1;
-    if (sp) speciesCounts[sp] = (speciesCounts[sp] || 0) + cnt;
-    totalIndiv += cnt;
-  });
-
-  var speciesEntries = Object.keys(speciesCounts).map(function(k) { return [k, speciesCounts[k]]; })
-    .sort(function(a, b) { return b[1] - a[1]; });
-
-  var topRows = speciesEntries.slice(0, 10).map(function(e) {
-    return '<tr><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">' + e[0] +
-      '</td><td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right">' + e[1] + '</td></tr>';
-  }).join('');
-
-  var reportType = sched.type === 'weekly' ? 'Weekly' : (sched.type === 'monthly' ? 'Monthly' : 'Annual');
-  var body = '<div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;color:#1a1a2e">' +
-    '<div style="background:#1B7A5A;color:white;padding:20px 24px;border-radius:10px 10px 0 0">' +
-    '<h1 style="margin:0;font-size:22px">SnapWild ' + reportType + ' Report</h1>' +
-    '<p style="margin:4px 0 0;opacity:0.85;font-size:14px">' + sched.project + ' &middot; ' + periodLabel + '</p></div>' +
-    '<div style="padding:24px;background:#f9fafb;border:1px solid #e5e7eb;border-top:none">' +
-    '<table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>' +
-    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + obs.length + '</div><div style="font-size:12px;color:#666">Observations</div></td>' +
-    '<td style="width:12px"></td>' +
-    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + speciesEntries.length + '</div><div style="font-size:12px;color:#666">Species</div></td>' +
-    '<td style="width:12px"></td>' +
-    '<td style="padding:12px;text-align:center;background:white;border-radius:8px;border:1px solid #e5e7eb;width:33%"><div style="font-size:24px;font-weight:700;color:#1B7A5A">' + totalIndiv + '</div><div style="font-size:12px;color:#666">Individuals</div></td>' +
-    '</tr></table>' +
-    buildSpeciesBarSvgGs_(speciesEntries) +
-    buildDailyChartSvgGs_(obs, dateIdx) +
-    '<h2 style="font-size:16px;margin:20px 0 8px;color:#1a1a2e">Top Species</h2>' +
-    '<table style="width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">' +
-    '<tr><th style="padding:8px 12px;text-align:left;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Species</th><th style="padding:8px 12px;text-align:right;background:#f4f9f7;font-size:13px;border-bottom:1px solid #e5e7eb">Count</th></tr>' +
-    topRows + '</table>' +
-    '</div>' +
-    '<div style="padding:16px 24px;text-align:center;font-size:12px;color:#888;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 10px 10px">Auto-generated by SnapWild &middot; ' + sched.type + ' schedule</div></div>';
-
-  emails.forEach(function(email) {
+  var now = clock_();
+  schedules_().forEach(function (s) {
+    if (!s.emails.length || !dueToday_(s, now) || now.hour < s.hour || s.lastSent === now.date) return;
     try {
-      MailApp.sendEmail({
-        to: email,
-        subject: 'SnapWild ' + reportType + ' Report: ' + sched.project + ' (' + periodLabel + ')',
-        htmlBody: body
-      });
-    } catch (e) {}
+      emailReport_(s.project, s.emails, period_(s.type, now));
+      autoSheet_().getRange(s.row, 8).setValue("'" + now.date);
+    } catch (e) { console.error('Scheduled report for ' + s.project + ' failed: ' + e); }
   });
 }
 
-function ensureDailyTrigger_() {
-  var props = PropertiesService.getScriptProperties();
-  var existingId = props.getProperty('daily_trigger_id');
-  if (existingId) {
-    // Check if trigger still exists
-    var triggers = ScriptApp.getProjectTriggers();
-    for (var i = 0; i < triggers.length; i++) {
-      if (triggers[i].getUniqueId() === existingId) return; // Already exists
-    }
-  }
-  // Create new daily trigger at midnight; runScheduledReport checks hour proximity
-  var trigger = ScriptApp.newTrigger('runScheduledReport')
-    .timeBased()
-    .everyHours(1)
-    .create();
-  props.setProperty('daily_trigger_id', trigger.getUniqueId());
+function sendReportNow_(d) {
+  var emails = emailList_(d.project);
+  need_(emails.length, 'Add at least one recipient first');
+  var p = d.period || {};
+  need_((!p.from || SnapStats.normalizeDate(p.from)) && (!p.to || SnapStats.normalizeDate(p.to)), 'Period is not valid');
+  emailReport_(d.project, emails, { from: p.from || '', to: p.to || '', label: String(p.label || 'All time').slice(0, 60) });
+  return { sent: emails.length };
+}
+
+function chartJs_() {
+  try {
+    var res = UrlFetchApp.fetch(CHART_JS.url, { muteHttpExceptions: true });
+    var sum = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, res.getContent())
+      .map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+    return sum === CHART_JS.sha256 ? res.getContentText('UTF-8') : '';
+  } catch (e) { return ''; }
+}
+
+function emailReport_(project, emails, period) {
+  need_(MailApp.getRemainingDailyQuota() >= emails.length, 'The daily email limit has been reached');
+  var r = readRows_(projectSheet_(project)), custom = customFields_(r.headers), deps = deployments_(project);
+  var obs = r.rows.map(function (x) { return SnapStats.normalizeRow(x, custom); });
+  SnapStats.canonicalizeSpecies(obs, species_());
+  SnapStats.linkDeployments(obs, deps);
+  obs = obs.filter(function (o) { return (!period.from || o.date >= period.from) && (!period.to || o.date <= period.to); });
+  var today = clock_().date;
+  var an = SnapStats.analyse(obs, deps, { threshold: 30, from: period.from, to: period.to, today: today });
+  var thumbs = {};
+  obs.filter(function (o) { return o.featured && o.mediaLink; }).slice(-12).forEach(function (o) {
+    var id = SnapReport.driveId(o.mediaLink);
+    if (id) thumbs[id] = thumbnail_(id);
+  });
+  var opts = { periodLabel: period.label, generated: today, chartJs: chartJs_(), chartUrls: [CHART_JS.url], thumbs: thumbs };
+  var mail = { subject: 'SnapWild report: ' + project + ' (' + period.label + ')', htmlBody: SnapReport.emailBody(obs, project, an, opts) };
+  if (obs.length) mail.attachments = [Utilities.newBlob(SnapReport.build(obs, project, an, opts), 'text/html', 'SnapWild_' + project.replace(/[^a-zA-Z0-9]+/g, '_') + '.html')];
+  // Each person gets their own copy, so recipients do not see each other's addresses.
+  emails.forEach(function (to) { MailApp.sendEmail(Object.assign({ to: to }, mail)); });
+}
+
+function ensureTrigger_() {
+  var mine = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'runScheduledReport'; });
+  mine.slice(1).forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  if (!mine.length) ScriptApp.newTrigger('runScheduledReport').timeBased().everyHours(1).create();
 }

@@ -1,0 +1,36 @@
+# Putting the new SnapWild live
+
+The new website and the new backend only work with each other. Do steps 1 to 7 in one sitting, when nobody is importing a card.
+
+## Backend (signed in as the Trust's Google account)
+
+1. Open the SnapWild Google Sheet and choose **File > Make a copy**. This is your backup.
+2. In the original Sheet, open **Extensions > Apps Script**. Replace everything in the script file with the contents of `backend/SnapWild-backend.gs`, then save.
+3. Choose `setupSnapWild` in the function list and press **Run**. Approve the permissions Google asks for.
+4. Open the execution log and copy the **team passcode**. Share it privately with your team. Do not put it in this repository or in a public document.
+5. Choose **Deploy > Manage deployments**, edit the current deployment, choose **New version**, and deploy. This keeps the same web address.
+6. In the same window, archive every other deployment. Only the new version should stay reachable.
+
+## Website
+
+7. Commit and push the project to `main`. GitHub Pages updates in a few minutes. Reload the site and enter the passcode.
+
+## Check it works
+
+8. Import a small test card with one photo and one video larger than 8 MB. Confirm both open from the Gallery, then delete the two test records in Reports and their files in Drive.
+9. Send yourself a report from **Reports > Email Report**.
+
+If something is wrong, choose the previous version in **Manage deployments** and revert the website commit. Records are not lost; the new version only adds columns and sheets.
+
+## After it is live
+
+- **Drive access:** new photos and videos are private. Share the SnapWild Drive folder with each team member so the "Open in Drive" links work for them.
+- **Older files:** run `countSharedMedia` in Apps Script to see how many files anyone with the link can open. Run `makeSharedMediaPrivate` to close them. Links already sent to outsiders will stop working.
+- **Account check:** look through the Drive activity panel and the account's Sent mail for anything unexpected.
+- **Cameras:** enter each camera under **Cameras**, with its dates and any days it was not working. Detection rates and the perch comparison need this.
+- **Schedules:** open Email Report in each project and check the saved schedule.
+- **Passcode:** run `changePasscode` if someone leaves the team.
+
+## Changing the code later
+
+`Code.gs`, `stats.js` and `report.js` are combined into the backend file. After editing any of them, run `node tools/build-backend.js`, paste the result into Apps Script and deploy a new version.
