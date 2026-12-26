@@ -31,6 +31,12 @@ If something is wrong, choose the previous version in **Manage deployments** and
 - **Schedules:** open Email Report in each project and check the saved schedule.
 - **Passcode:** run `changePasscode` if someone leaves the team.
 
+## Automatic emails
+
+- Reports go out within the hour chosen under **Reports > Email Report**. If Google is unavailable, SnapWild keeps trying and can still send up to 3 days late, for the original period.
+- **Recent emails** in the same window shows what was sent, skipped or failed. Google also emails the script's owner when a scheduled run fails.
+- SnapWild can tell when Google rejects an address, but not when an accepted email bounces later. Bounce messages go to the Trust's inbox.
+
 ## Changing the code later
 
 `Code.gs`, `stats.js` and `report.js` are combined into the backend file. After editing any of them, run `node tools/build-backend.js`, paste the result into Apps Script and deploy a new version.

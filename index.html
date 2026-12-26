@@ -801,85 +801,79 @@
     </footer>
 
     <div class="modal-overlay" id="email-modal" hidden>
-        <div class="modal">
+        <div class="modal email-modal" role="dialog" aria-modal="true" aria-labelledby="email-title">
             <div class="modal-header">
-                <h3>Email Report</h3>
-                <button type="button" class="btn-ghost" id="close-email-modal">&times;</button>
+                <h3 id="email-title">Email reports</h3>
+                <span id="email-status" class="email-status" role="status"></span>
+                <button type="button" class="btn-ghost" id="close-email-modal" aria-label="Close">&times;</button>
             </div>
             <div class="modal-body">
-                <p class="fields-hint">Add recipient email addresses. The full report is attached to each email. Changes to this list are saved for the project.</p>
-                <div class="email-list" id="email-list"></div>
-                <div class="fields-add-row">
-                    <input type="email" id="new-email-input" placeholder="email@example.com">
-                    <button type="button" class="btn-primary btn-sm" id="add-email-btn">Add</button>
-                </div>
+                <fieldset id="email-fields" class="email-fields" disabled>
+                    <section>
+                        <h4>Who gets them</h4>
+                        <div class="email-list" id="email-list"></div>
+                        <div class="fields-add-row">
+                            <input type="text" inputmode="email" id="new-email-input" placeholder="Add an address, or paste several" aria-label="Email address" autocomplete="email">
+                            <button type="button" class="btn-secondary btn-sm" id="add-email-btn">Add</button>
+                        </div>
+                    </section>
 
-                <div class="schedule-section">
-                    <div class="schedule-section-title">Scheduled Reports</div>
-                    <div class="schedule-row">
-                        <label class="schedule-check-label">
-                            <input type="checkbox" id="sched-weekly-check">
-                            <span>Weekly</span>
-                        </label>
-                        <div class="schedule-fields" id="sched-weekly-fields">
-                            <span class="schedule-label">every</span>
-                            <select id="sched-weekly-day" class="schedule-select">
-                                <option value="1">Monday</option>
-                                <option value="2">Tuesday</option>
-                                <option value="3">Wednesday</option>
-                                <option value="4">Thursday</option>
-                                <option value="5">Friday</option>
-                                <option value="6">Saturday</option>
-                                <option value="0">Sunday</option>
-                            </select>
-                            <span class="schedule-label">at</span>
-                            <input type="time" id="sched-weekly-time" class="schedule-select" value="08:00">
+                    <section>
+                        <h4>Send automatically</h4>
+                        <p id="email-no-recipients" class="queue-failed email-hint" hidden>Add a recipient above, or nothing will be sent.</p>
+                        <div class="sched" data-type="weekly">
+                            <label class="schedule-check-label"><input type="checkbox" id="sched-weekly-check"> Every week</label>
+                            <div class="schedule-fields" id="sched-weekly-fields">
+                                <select id="sched-weekly-day" class="schedule-select" aria-label="Day of the week"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select>
+                                <select id="sched-weekly-time" class="schedule-select" aria-label="Hour"></select>
+                            </div>
+                            <p class="email-hint" id="sched-weekly-next"></p>
                         </div>
-                    </div>
-                    <div class="schedule-row">
-                        <label class="schedule-check-label">
-                            <input type="checkbox" id="sched-monthly-check">
-                            <span>Monthly</span>
-                        </label>
-                        <div class="schedule-fields" id="sched-monthly-fields">
-                            <span class="schedule-label">on day</span>
-                            <select id="sched-monthly-day" class="schedule-select"></select>
-                            <span class="schedule-label">at</span>
-                            <input type="time" id="sched-monthly-time" class="schedule-select" value="08:00">
+                        <div class="sched" data-type="monthly">
+                            <label class="schedule-check-label"><input type="checkbox" id="sched-monthly-check"> Every month</label>
+                            <div class="schedule-fields" id="sched-monthly-fields">
+                                <select id="sched-monthly-day" class="schedule-select" aria-label="Day of the month"></select>
+                                <select id="sched-monthly-time" class="schedule-select" aria-label="Hour"></select>
+                            </div>
+                            <p class="email-hint" id="sched-monthly-next"></p>
                         </div>
-                    </div>
-                    <div class="schedule-row">
-                        <label class="schedule-check-label">
-                            <input type="checkbox" id="sched-yearly-check">
-                            <span>Yearly</span>
-                        </label>
-                        <div class="schedule-fields" id="sched-yearly-fields">
-                            <span class="schedule-label">on</span>
-                            <select id="sched-yearly-month" class="schedule-select">
-                                <option value="1">January</option><option value="2">February</option>
-                                <option value="3">March</option><option value="4">April</option>
-                                <option value="5">May</option><option value="6">June</option>
-                                <option value="7">July</option><option value="8">August</option>
-                                <option value="9">September</option><option value="10">October</option>
-                                <option value="11">November</option><option value="12">December</option>
-                            </select>
-                            <select id="sched-yearly-day" class="schedule-select"></select>
-                            <span class="schedule-label">at</span>
-                            <input type="time" id="sched-yearly-time" class="schedule-select" value="08:00">
+                        <div class="sched" data-type="yearly">
+                            <label class="schedule-check-label"><input type="checkbox" id="sched-yearly-check"> Every year</label>
+                            <div class="schedule-fields" id="sched-yearly-fields">
+                                <select id="sched-yearly-day" class="schedule-select" aria-label="Day"></select>
+                                <select id="sched-yearly-month" class="schedule-select" aria-label="Month"><option value="1">January</option><option value="2">February</option><option value="3">March</option><option value="4">April</option><option value="5">May</option><option value="6">June</option><option value="7">July</option><option value="8">August</option><option value="9">September</option><option value="10">October</option><option value="11">November</option><option value="12">December</option></select>
+                                <select id="sched-yearly-time" class="schedule-select" aria-label="Hour"></select>
+                            </div>
+                            <p class="email-hint" id="sched-yearly-next"></p>
                         </div>
-                    </div>
-                    <button type="button" class="btn-secondary btn-sm" id="save-schedule-btn" style="margin-top:8px">
-                        <span class="btn-text">Save Schedule</span>
-                        <span class="btn-loading" hidden><span class="spinner-sm"></span> Saving...</span>
-                    </button>
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn-secondary" id="cancel-email-btn">Cancel</button>
-                <button type="button" class="btn-primary" id="send-report-btn">
-                    <span class="btn-text">Send Now</span>
-                    <span class="btn-loading" hidden><span class="spinner-sm"></span> Sending...</span>
-                </button>
+                        <div class="email-option">
+                            <label for="email-covers">Each report covers</label>
+                            <select id="email-covers" class="schedule-select"><option value="period">The week, month or year just finished</option><option value="all">All records so far</option></select>
+                        </div>
+                        <label class="review-one-file"><input type="checkbox" id="email-skip-empty"> Don't send when there are no new records</label>
+                    </section>
+
+                    <section>
+                        <h4>Send one now</h4>
+                        <div class="email-option">
+                            <label for="email-period">Period</label>
+                            <select id="email-period" class="schedule-select"></select>
+                        </div>
+                        <div class="email-send-row">
+                            <button type="button" class="btn-secondary" id="preview-report-btn">Preview</button>
+                            <button type="button" class="btn-primary" id="send-report-btn">Send now</button>
+                        </div>
+                        <div id="email-preview" hidden>
+                            <p class="email-hint">Subject: <strong id="email-preview-subject"></strong></p>
+                            <iframe id="email-preview-frame" sandbox="" title="Email preview"></iframe>
+                        </div>
+                    </section>
+
+                    <section>
+                        <h4>Recent emails</h4>
+                        <ul id="email-log" class="email-log"></ul>
+                    </section>
+                </fieldset>
             </div>
         </div>
     </div>

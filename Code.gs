@@ -108,8 +108,10 @@ var ACTIONS = {
   saveSpecies: saveSpecies_,
   deleteSpecies: deleteSpecies_,
   getEmailSettings: getEmailSettings_,
-  saveEmailList: saveEmailList_,
-  saveSchedules: saveSchedules_,
+  saveEmailSettings: saveEmailSettings_,
+  saveEmailList: saveEmailSettings_,
+  saveSchedules: saveEmailSettings_,
+  previewReport: previewReport_,
   sendReport: sendReportNow_
 };
 
@@ -556,7 +558,12 @@ function deleteSpecies_(d) {
 var AUTO_HEADERS = ['Project', 'Schedule Type', 'Email Recipients', 'Weekday', 'Day of Month', 'Month', 'Send Time', 'Last Sent'];
 var WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+var TYPES = ['weekly', 'monthly', 'yearly'];
+var CATCH_UP_DAYS = 3;
+var MAX_TRIES = 12;
+var SITE_URL = 'https://thimmaiah-liana.github.io/CAMERA-TRAP-IMAGE-PROCESSING/';
 function autoSheet_() { return systemSheet_('AUTO EMAILS', AUTO_HEADERS); }
+function title_(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
 function schedules_() {
   var sheet = autoSheet_(), last = sheet.getLastRow();
@@ -574,95 +581,249 @@ function parseEmails_(v) {
 }
 
 function configSheet_() { return systemSheet_('_config', ['Project', 'Key', 'Value']); }
-function emailList_(project) {
-  var hit = rows_(configSheet_(), 3).filter(function (r) { return r[0] === project && r[1] === 'emailList'; })[0];
-  return hit ? parseEmails_(hit[2]) : [];
+function getConfig_(project, key) {
+  var hit = rows_(configSheet_(), 3).filter(function (r) { return r[0] === project && r[1] === key; })[0];
+  return hit ? String(hit[2]) : '';
+}
+
+function setConfig_(project, key, value) {
+  var sheet = configSheet_(), i = -1;
+  rows_(sheet, 2).forEach(function (r, n) { if (r[0] === project && r[1] === key) i = n + 2; });
+  if (i > 0) sheet.getRange(i, 3).setValue(value); else sheet.appendRow([project, key, value]);
+}
+
+function emailList_(project) { return parseEmails_(getConfig_(project, 'emailList')); }
+
+function emailOptions_(project) {
+  var o = {};
+  try { o = JSON.parse(getConfig_(project, 'emailOptions') || '{}'); } catch (e) { /* use the defaults */ }
+  return { covers: o.covers === 'all' ? 'all' : 'period', skipEmpty: o.skipEmpty === true };
+}
+
+var LOG_HEADERS = ['Time', 'Project', 'Report', 'Period', 'Recipients', 'Status', 'Detail'];
+function logSheet_() { return systemSheet_('_email_log', LOG_HEADERS); }
+
+function logEmail_(project, report, period, count, status, detail) {
+  locked_(function () {
+    var sheet = logSheet_();
+    sheet.appendRow(["'" + new Date().toISOString(), project, report, cell_(period), count, status, cell_(detail, 300)]);
+    if (sheet.getLastRow() > 501) sheet.deleteRow(2);
+  });
+}
+
+function emailLog_(project) {
+  return rows_(logSheet_(), LOG_HEADERS.length).filter(function (r) { return r[1] === project; }).map(function (r) {
+    return { time: String(r[0]), report: r[2], period: String(r[3]), recipients: r[4], status: r[5], detail: String(r[6]) };
+  }).reverse();
 }
 
 function getEmailSettings_(d) {
   projectSheet_(d.project);
-  var out = {};
-  schedules_().forEach(function (s) { if (s.project === d.project) out[s.type] = s; });
-  return { emails: emailList_(d.project), schedules: out };
-}
-
-function saveEmailList_(d) {
-  projectSheet_(d.project);
-  var emails = parseEmails_(d.emails);
-  need_(emails.length <= MAX_RECIPIENTS, 'At most ' + MAX_RECIPIENTS + ' recipients are allowed');
-  emails.forEach(function (e) { need_(/^[^\s@,;=]+@[^\s@,;]+\.[^\s@,;]+$/.test(e), 'Invalid email: ' + e); });
-  return locked_(function () {
-    var sheet = configSheet_(), i = -1;
-    rows_(sheet, 2).forEach(function (r, n) { if (r[0] === d.project && r[1] === 'emailList') i = n + 2; });
-    if (i > 0) sheet.getRange(i, 3).setValue(emails.join(', ')); else sheet.appendRow([d.project, 'emailList', emails.join(', ')]);
-    schedules_().forEach(function (s) { if (s.project === d.project) autoSheet_().getRange(s.row, 3).setValue(emails.join(', ')); });
-    return { emails: emails };
+  var out = {}, now = clock_(), options = emailOptions_(d.project);
+  schedules_().forEach(function (s) {
+    if (s.project !== d.project || TYPES.indexOf(s.type) < 0) return;
+    s.next = nextDue_(s, now);
+    s.nextPeriod = s.next ? reportPeriod_(s.type, s.next, options).label : '';
+    out[s.type] = s;
   });
+  return { emails: emailList_(d.project), options: options, schedules: out, log: emailLog_(d.project).slice(0, 5), zone: zone_() };
 }
 
-function clock_() {
-  var p = Utilities.formatDate(new Date(), zone_(), 'yyyy-MM-dd|H|m|u').split('|');
-  return { date: p[0], hour: +p[1], minute: +p[2], weekday: +p[3] % 7, day: +p[0].slice(8), month: +p[0].slice(5, 7), year: +p[0].slice(0, 4) };
-}
-
-function dueToday_(s, now) {
-  if (s.type === 'weekly') return s.dayOfWeek === now.weekday;
-  var lastDay = new Date(Date.UTC(now.year, now.month, 0)).getUTCDate();
-  var day = Math.min(s.dayOfMonth, lastDay) === now.day;
-  return s.type === 'monthly' ? day : s.type === 'yearly' && day && s.month === now.month;
-}
-
-function saveSchedules_(d) {
+// Saves whichever of emails, schedules and options were sent.
+function saveEmailSettings_(d) {
   projectSheet_(d.project);
-  var out = locked_(function () {
-    var sheet = autoSheet_(), now = clock_(), emails = emailList_(d.project).join(', ');
-    schedules_().filter(function (s) { return s.project === d.project; }).reverse().forEach(function (s) { sheet.deleteRow(s.row); });
-    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-      var s = (d.schedules || {})[type];
-      if (!s) return;
-      s = { type: type, dayOfWeek: +s.dayOfWeek || 0, dayOfMonth: +s.dayOfMonth || 1, month: +s.month || 1, hour: +s.hour || 0, minute: +s.minute || 0 };
-      // Saving after today's send time must not trigger an email straight away.
-      var passed = dueToday_(s, now) && now.hour >= s.hour;
-      sheet.appendRow([d.project, type.charAt(0).toUpperCase() + type.slice(1), emails, type === 'weekly' ? WEEKDAYS[s.dayOfWeek] : '',
-        type === 'weekly' ? '' : s.dayOfMonth, type === 'yearly' ? MONTHS[s.month - 1] : '',
-        "'" + ('0' + s.hour).slice(-2) + ':' + ('0' + s.minute).slice(-2), passed ? "'" + now.date : '']);
-    });
-    ensureTrigger_();
+  var emails = d.emails === undefined ? null : parseEmails_(d.emails);
+  if (emails) {
+    need_(emails.length <= MAX_RECIPIENTS, 'At most ' + MAX_RECIPIENTS + ' recipients are allowed');
+    emails.forEach(function (e) { need_(/^[^\s@,;=]+@[^\s@,;]+\.[^\s@,;]+$/.test(e), 'Invalid email: ' + e); });
+  }
+  var schedules = d.schedules ? TYPES.map(function (t) { return checkSchedule_(t, d.schedules[t]); }) : null;
+  locked_(function () {
+    if (emails) {
+      setConfig_(d.project, 'emailList', emails.join(', '));
+      schedules_().forEach(function (s) { if (s.project === d.project) autoSheet_().getRange(s.row, 3).setValue(emails.join(', ')); });
+    }
+    if (d.options) setConfig_(d.project, 'emailOptions', JSON.stringify({ covers: d.options.covers === 'all' ? 'all' : 'period', skipEmpty: d.options.skipEmpty === true }));
+    if (schedules) {
+      writeSchedules_(d.project, schedules);
+      ensureTrigger_();
+    }
   });
   return getEmailSettings_(d);
 }
 
-function shiftDate_(date, days) { return SnapStats.dayString(SnapStats.dayNumber(date) + days); }
-
-function period_(type, now) {
-  if (type === 'weekly') { var a = shiftDate_(now.date, -7), b = shiftDate_(now.date, -1); return { from: a, to: b, label: a + ' to ' + b }; }
-  if (type === 'monthly') {
-    var end = shiftDate_(now.date.slice(0, 8) + '01', -1);
-    return { from: end.slice(0, 8) + '01', to: end, label: MONTHS[+end.slice(5, 7) - 1] + ' ' + end.slice(0, 4) };
-  }
-  var y = now.year - 1;
-  return { from: y + '-01-01', to: y + '-12-31', label: String(y) };
+function checkSchedule_(type, s) {
+  if (!s) return null;
+  s = { type: type, dayOfWeek: +s.dayOfWeek || 0, dayOfMonth: +s.dayOfMonth || 1, month: +s.month || 1, hour: +s.hour || 0, minute: +s.minute || 0 };
+  need_(s.dayOfWeek >= 0 && s.dayOfWeek < 7 && s.dayOfMonth >= 1 && s.dayOfMonth <= 31 && s.month >= 1 && s.month <= 12 && s.hour >= 0 && s.hour < 24 && s.minute >= 0 && s.minute < 60, 'Schedule is not valid');
+  return s;
 }
 
-// Timer entry point, every hour. Sends once on the due day, at or after the chosen hour.
-function runScheduledReport() {
-  var now = clock_();
-  schedules_().forEach(function (s) {
-    if (!s.emails.length || !dueToday_(s, now) || now.hour < s.hour || s.lastSent === now.date) return;
-    try {
-      emailReport_(s.project, s.emails, period_(s.type, now));
-      autoSheet_().getRange(s.row, 8).setValue("'" + now.date);
-    } catch (e) { console.error('Scheduled report for ' + s.project + ' failed: ' + e); }
+function writeSchedules_(project, wanted) {
+  var sheet = autoSheet_(), now = clock_(), emails = emailList_(project).join(', '), old = {};
+  schedules_().filter(function (s) { return s.project === project; }).reverse().forEach(function (s) { old[s.type] = s; sheet.deleteRow(s.row); });
+  TYPES.forEach(function (type) {
+    var s = wanted[TYPES.indexOf(type)], was = old[type];
+    if (!s) return;
+    var same = was && was.hour === s.hour && was.minute === s.minute && (type === 'weekly' ? was.dayOfWeek === s.dayOfWeek : was.dayOfMonth === s.dayOfMonth) && (type !== 'yearly' || was.month === s.month);
+    // A new or changed schedule starts from its next date; an unchanged one keeps any report still owed.
+    var handled = same ? was.lastSent : lastDue_(s, now) || shiftDate_(now.date, -1);
+    sheet.appendRow([project, title_(type), emails, type === 'weekly' ? WEEKDAYS[s.dayOfWeek] : '',
+      type === 'weekly' ? '' : s.dayOfMonth, type === 'yearly' ? MONTHS[s.month - 1] : '',
+      "'" + ('0' + s.hour).slice(-2) + ':' + ('0' + s.minute).slice(-2), handled ? "'" + handled : '']);
   });
 }
 
-function sendReportNow_(d) {
-  var emails = emailList_(d.project);
-  need_(emails.length, 'Add at least one recipient first');
+function clock_() {
+  var p = Utilities.formatDate(new Date(), zone_(), 'yyyy-MM-dd|H|m').split('|');
+  return { date: p[0], minutes: +p[1] * 60 + +p[2] };
+}
+
+function shiftDate_(date, days) { return SnapStats.dayString(SnapStats.dayNumber(date) + days); }
+function niceDate_(date) { return +date.slice(8) + ' ' + MONTHS[+date.slice(5, 7) - 1].slice(0, 3) + ' ' + date.slice(0, 4); }
+
+function dueOn_(s, date) {
+  var y = +date.slice(0, 4), m = +date.slice(5, 7), day = +date.slice(8);
+  if (s.type === 'weekly') return new Date(Date.UTC(y, m - 1, day)).getUTCDay() === s.dayOfWeek;
+  // Shorter months send on their last day.
+  if (Math.min(s.dayOfMonth, new Date(Date.UTC(y, m, 0)).getUTCDate()) !== day) return false;
+  return s.type === 'monthly' || (s.type === 'yearly' && s.month === m);
+}
+
+// The most recent date this report should have gone out, looking back a few days for missed ones.
+function lastDue_(s, now) {
+  for (var k = 0; k <= CATCH_UP_DAYS; k++) {
+    var date = shiftDate_(now.date, -k);
+    if (dueOn_(s, date) && (k || now.minutes >= s.hour * 60 + s.minute)) return date;
+  }
+  return '';
+}
+
+function owed_(s, now) {
+  var due = lastDue_(s, now);
+  return due && (s.lastSent ? s.lastSent < due : due === now.date) ? due : '';
+}
+
+function nextDue_(s, now) {
+  if (owed_(s, now)) return now.date;
+  for (var k = 0; k <= 366; k++) {
+    var date = shiftDate_(now.date, k);
+    if (dueOn_(s, date) && (k || now.minutes < s.hour * 60 + s.minute)) return date;
+  }
+  return '';
+}
+
+// Always worked out from the date the report was due, so a late email still covers the right days.
+function period_(type, due) {
+  if (type === 'weekly') { var a = shiftDate_(due, -7), b = shiftDate_(due, -1); return { from: a, to: b, label: niceDate_(a) + ' to ' + niceDate_(b) }; }
+  if (type === 'monthly') {
+    var end = shiftDate_(due.slice(0, 8) + '01', -1);
+    return { from: end.slice(0, 8) + '01', to: end, label: MONTHS[+end.slice(5, 7) - 1] + ' ' + end.slice(0, 4) };
+  }
+  var y = +due.slice(0, 4) - 1;
+  return { from: y + '-01-01', to: y + '-12-31', label: String(y) };
+}
+
+function reportPeriod_(type, due, options) {
+  if (options.covers !== 'all') return period_(type, due);
+  var to = shiftDate_(due, -1);
+  return { from: '', to: to, label: 'All records to ' + niceDate_(to) };
+}
+
+// Timer entry point, every hour.
+function runScheduledReport() {
+  var lock = LockService.getUserLock();
+  if (!lock.tryLock(1000)) return;
+  var failures = [];
+  try {
+    var now = clock_();
+    schedules_().forEach(function (s) {
+      if (TYPES.indexOf(s.type) < 0 || !s.emails.length || !isProject_(s.project) || !book_().getSheetByName(s.project)) return;
+      var due = owed_(s, now);
+      if (!due) return;
+      try { sendScheduled_(s, due); } catch (e) { failures.push(s.project + ' (' + s.type + '): ' + (e.message || e)); }
+    });
+  } finally { lock.releaseLock(); }
+  // Failing here makes Google email the account that owns the script.
+  if (failures.length) throw new Error('SnapWild reports not sent. ' + failures.join('; '));
+}
+
+function sendScheduled_(s, due) {
+  var props = PropertiesService.getScriptProperties(), key = 'mail_' + s.type + '_' + s.project;
+  var state = JSON.parse(props.getProperty(key) || '{}');
+  if (state.due !== due) state = { due: due, done: [], tries: 0 };
+  state.tries++;
+  var save = function () { props.setProperty(key, JSON.stringify(state)); };
+  save();
+  var options = emailOptions_(s.project), period = reportPeriod_(s.type, due, options), report = title_(s.type);
+  try {
+    var previous = options.covers === 'all' ? null : period_(s.type, period.from);
+    var c = composeReport_(s.project, period, { previous: previous, since: lastSentTime_(s.project, report) });
+    if (c.empty && options.skipEmpty) {
+      finishDue_(s, due);
+      logEmail_(s.project, report, period.label, 0, 'Skipped', 'No records in this period');
+    } else {
+      var bad = deliver_(c.mail, s.emails.filter(function (e) { return state.done.indexOf(e) < 0; }), function (e) { state.done.push(e); save(); });
+      if (bad.length) throw new Error('Not sent to ' + bad.join(', '));
+      finishDue_(s, due);
+      logEmail_(s.project, report, period.label, state.done.length, 'Sent', due === clock_().date ? '' : 'Late: it was due on ' + niceDate_(due));
+    }
+    props.deleteProperty(key);
+  } catch (e) {
+    var last = state.tries >= MAX_TRIES;
+    if (last) { finishDue_(s, due); props.deleteProperty(key); }
+    if (last || state.tries === 1) logEmail_(s.project, report, period.label, state.done.length, last ? 'Failed' : 'Retrying', e.message || String(e));
+    throw e;
+  }
+}
+
+// Looks the row up again, because the schedule may have been edited while the report was being built.
+function finishDue_(s, due) {
+  locked_(function () {
+    schedules_().forEach(function (x) {
+      if (x.project === s.project && x.type === s.type && !(x.lastSent > due)) autoSheet_().getRange(x.row, 8).setValue("'" + due);
+    });
+  });
+}
+
+function lastSentTime_(project, report) {
+  var hit = emailLog_(project).filter(function (l) { return l.report === report && l.status === 'Sent'; })[0];
+  return hit ? hit.time : '';
+}
+
+// Each person gets their own copy, so recipients do not see each other's addresses. One bad address does not stop the rest.
+function deliver_(mail, emails, onSent) {
+  need_(MailApp.getRemainingDailyQuota() >= emails.length, "Google's daily email limit has been reached");
+  var bad = [];
+  emails.forEach(function (to) {
+    try { MailApp.sendEmail(Object.assign({ to: to }, mail)); } catch (e) { bad.push(to + ' (' + (e.message || e) + ')'); return; }
+    onSent(to);
+  });
+  return bad;
+}
+
+function requestedReport_(d, preview) {
+  projectSheet_(d.project);
   var p = d.period || {};
-  need_((!p.from || SnapStats.normalizeDate(p.from)) && (!p.to || SnapStats.normalizeDate(p.to)), 'Period is not valid');
-  emailReport_(d.project, emails, { from: p.from || '', to: p.to || '', label: String(p.label || 'All time').slice(0, 60) });
-  return { sent: emails.length };
+  var from = p.from ? SnapStats.normalizeDate(p.from) : '', to = p.to ? SnapStats.normalizeDate(p.to) : '';
+  need_((!p.from || from) && (!p.to || to), 'Period is not valid');
+  var period = { from: from, to: to, label: String(p.label || 'All records').slice(0, 60) };
+  return { period: period, report: composeReport_(d.project, period, { threshold: d.threshold, preview: preview }) };
+}
+
+function previewReport_(d) {
+  var r = requestedReport_(d, true).report;
+  return { subject: r.mail.subject, html: r.mail.htmlBody, empty: r.empty };
+}
+
+function sendReportNow_(d) {
+  var emails = emailList_(d.project), sent = 0;
+  need_(emails.length, 'Add at least one recipient first');
+  var r = requestedReport_(d, false);
+  var bad = deliver_(r.report.mail, emails, function () { sent++; });
+  logEmail_(d.project, 'By hand', r.period.label, sent, bad.length ? 'Failed' : 'Sent', bad.join(', '));
+  need_(sent, 'Not sent to ' + bad.join(', '));
+  return { sent: sent, failed: bad };
 }
 
 function chartJs_() {
@@ -674,25 +835,41 @@ function chartJs_() {
   } catch (e) { return ''; }
 }
 
-function emailReport_(project, emails, period) {
-  need_(MailApp.getRemainingDailyQuota() >= emails.length, 'The daily email limit has been reached');
+function composeReport_(project, period, how) {
   var r = readRows_(projectSheet_(project)), custom = customFields_(r.headers), deps = deployments_(project);
-  var obs = r.rows.map(function (x) { return SnapStats.normalizeRow(x, custom); });
-  SnapStats.canonicalizeSpecies(obs, species_());
-  SnapStats.linkDeployments(obs, deps);
-  obs = obs.filter(function (o) { return (!period.from || o.date >= period.from) && (!period.to || o.date <= period.to); });
-  var today = clock_().date;
-  var an = SnapStats.analyse(obs, deps, { threshold: 30, from: period.from, to: period.to, today: today });
-  var thumbs = {};
-  obs.filter(function (o) { return o.featured && o.mediaLink; }).slice(-12).forEach(function (o) {
-    var id = SnapReport.driveId(o.mediaLink);
-    if (id) thumbs[id] = thumbnail_(id);
+  var all = r.rows.map(function (x) { return SnapStats.normalizeRow(x, custom); });
+  SnapStats.canonicalizeSpecies(all, species_());
+  SnapStats.linkDeployments(all, deps);
+  var today = clock_().date, threshold = [0, 30, 60, 1440].indexOf(how.threshold) >= 0 ? how.threshold : 30;
+  var within = function (p) { return all.filter(function (o) { return (!p.from || o.date >= p.from) && (!p.to || o.date <= p.to); }); };
+  var analyse = function (rows, p) { return SnapStats.analyse(rows, deps, { threshold: threshold, from: p.from, to: p.to, today: today }); };
+  var obs = within(period), an = analyse(obs, period);
+
+  var thumbs = {}, images = {}, inline = {};
+  obs.filter(function (o) { return o.featured && o.mediaLink; }).slice(-12).reverse().forEach(function (o) {
+    var id = SnapReport.driveId(o.mediaLink), uri = id && (!how.preview || Object.keys(images).length < 3) ? thumbnail_(id) : '';
+    if (!uri) return;
+    thumbs[id] = uri;
+    if (Object.keys(images).length >= 3 || images[id]) return;
+    var m = uri.match(/^data:([^;]+);base64,(.*)$/), name = 'photo' + (Object.keys(images).length + 1);
+    // Mail apps block embedded data, so real emails carry the photos as inline attachments.
+    images[id] = how.preview ? uri : 'cid:' + name;
+    inline[name] = Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], name);
   });
-  var opts = { periodLabel: period.label, generated: today, chartJs: chartJs_(), chartUrls: [CHART_JS.url], thumbs: thumbs };
-  var mail = { subject: 'SnapWild report: ' + project + ' (' + period.label + ')', htmlBody: SnapReport.emailBody(obs, project, an, opts) };
-  if (obs.length) mail.attachments = [Utilities.newBlob(SnapReport.build(obs, project, an, opts), 'text/html', 'SnapWild_' + project.replace(/[^a-zA-Z0-9]+/g, '_') + '.html')];
-  // Each person gets their own copy, so recipients do not see each other's addresses.
-  emails.forEach(function (to) { MailApp.sendEmail(Object.assign({ to: to }, mail)); });
+
+  var late = how.since && period.from ? all.filter(function (o) { return o.date && o.date < period.from && Date.parse(o.timestamp) > Date.parse(how.since); }) : [];
+  var opts = { periodLabel: period.label, generated: niceDate_(today), thumbs: thumbs, images: images, siteUrl: SITE_URL, late: late,
+    previous: how.previous ? { label: how.previous.label, an: analyse(within(how.previous), how.previous) } : null };
+  var mail = { name: 'SnapWild', subject: SnapReport.emailSubject(project, an, opts), htmlBody: SnapReport.emailBody(obs, project, an, opts), body: SnapReport.emailText(obs, project, an, opts) };
+  if (!how.preview) {
+    if (Object.keys(inline).length) mail.inlineImages = inline;
+    if (obs.length) {
+      opts.chartJs = chartJs_();
+      opts.chartUrls = [CHART_JS.url];
+      mail.attachments = [Utilities.newBlob(SnapReport.build(obs, project, an, opts), 'text/html', 'SnapWild_' + (project + ' ' + period.label).replace(/[^a-zA-Z0-9]+/g, '_') + '.html')];
+    }
+  }
+  return { empty: !obs.length && !late.length, mail: mail };
 }
 
 function ensureTrigger_() {

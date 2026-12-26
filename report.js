@@ -247,17 +247,70 @@ var SnapReport = (function () {
       'try{var i=new Image();i.className="p-img";i.src=e.toDataURL();e.parentNode.appendChild(i);}catch(x){}});})();</' + 'script></body></html>';
   }
 
-  // Compact body for the email itself; the full report travels as the attachment.
-  function emailBody(input, project, an, opts) {
-    var obs = SnapStats.collapseEvents(input).filter(function (o) { return o.cls === 'animal' && o.species; });
-    var cell = 'padding:8px 12px;border-bottom:1px solid #e5e7eb;';
-    var rows = an.independence.slice(0, 10).map(function (r) { return '<tr><td style="' + cell + '">' + esc(r.species) + '</td><td style="' + cell + 'text-align:right">' + r.events + '</td></tr>'; }).join('');
-    return '<div style="max-width:600px;margin:0 auto;font-family:Arial,sans-serif;color:#1a1a2e"><div style="background:#145D44;color:#fff;padding:20px 24px"><h1 style="margin:0;font-size:22px">' + esc(project) + '</h1><p style="margin:4px 0 0">SnapWild report, ' + esc(opts.periodLabel) + '</p></div><div style="padding:20px 24px">' +
-      (obs.length ? '<p><b>' + an.observations + '</b> observations, <b>' + an.events + '</b> independent events, <b>' + an.species + '</b> species' + (an.effort.cameraDays ? ', <b>' + an.effort.cameraDays + '</b> camera-days' : '') + '.</p>' +
-        '<table style="width:100%;border-collapse:collapse"><tr><th style="' + cell + 'text-align:left">Species</th><th style="' + cell + 'text-align:right">Independent events</th></tr>' + rows + '</table>' +
-        (an.warnings.length ? '<p style="font-size:13px"><b>Read this first</b></p><ul style="font-size:13px">' + an.warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul>' : '') +
-        '<p>The full report with charts and statistics is attached. Download it and open it in a browser.</p>' : '<p>No observations were recorded in this period.</p>') + '</div></div>';
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  function emailSubject(project, an, opts) {
+    return 'SnapWild: ' + project + ', ' + opts.periodLabel + (an.events ? ' (' + plural(an.events, 'event') + ', ' + an.species + ' species)' : ' (no animals recorded)');
   }
 
-  return { esc: esc, safeUrl: safeUrl, driveId: driveId, sections: sections, build: build, emailBody: emailBody, registerNight: registerNight, withNight: withNight, PALETTES: PALETTES };
+  // Sentences used by both the formatted and the plain-text email.
+  function emailNotes(input, an, opts) {
+    var notes = [];
+    if (!an.events) {
+      notes.push(input.length ? 'No animals were recorded in this period. ' + plural(input.length, 'file') + ' reviewed: ' + an.classes.empty + ' empty, ' + an.classes.human + ' with people, ' + an.classes.unidentified + ' unidentified.' : 'No records are dated in this period. If a memory card is waiting, import it and send the report again.');
+    }
+    var p = opts.previous;
+    if (p && (an.events || p.an.events)) {
+      var both = an.rates.length && p.an.rates.length;
+      notes.push('Compared with ' + p.label + ': ' + plural(an.events, 'event') + ' now, ' + p.an.events + ' then' +
+        (both ? '. Per 100 camera-days: ' + f1(an.rates[0].rate) + ' now, ' + f1(p.an.rates[0].rate) + ' then.' : '. Camera effort may differ, so this is not proof of a change.'));
+    }
+    if (opts.late && opts.late.length) {
+      var d = opts.late.map(function (o) { return o.date; }).sort();
+      notes.push(plural(opts.late.length, 'record') + ' from earlier dates (' + d[0] + (d[0] === d[d.length - 1] ? '' : ' to ' + d[d.length - 1]) + ') arrived since the last report. They are not in these figures; open SnapWild to see them.');
+    }
+    return notes;
+  }
+
+  function emailRows(an) {
+    var rate = {};
+    an.rates.forEach(function (r) { rate[r.species] = r; });
+    return an.independence.slice(0, 10).map(function (r) { return { species: r.species, events: r.events, rate: rate[r.species] }; });
+  }
+
+  // Tables and inline styles only, because mail apps ignore most other layout.
+  function emailBody(input, project, an, opts) {
+    var rows = emailRows(an), max = rows.length ? rows[0].events : 1, hasRate = an.rates.length > 0;
+    var cell = 'padding:7px 8px;border-bottom:1px solid #e5e7eb;font-size:14px;';
+    var kpi = function (v, l) { return '<td width="25%" align="center" style="padding:12px 4px;background:#f0f9f5;border:3px solid #ffffff"><div style="font-size:24px;font-weight:bold;color:#1B7A5A">' + v + '</div><div style="font-size:12px;color:#555555">' + l + '</div></td>'; };
+    var html = '<div style="max-width:600px;margin:0 auto;font-family:Arial,sans-serif;color:#1a1a2e;background:#ffffff"><div style="background:#145D44;color:#ffffff;padding:20px 24px"><div style="font-size:22px;font-weight:bold">' + esc(project) + '</div><div style="font-size:14px">Camera trap report, ' + esc(opts.periodLabel) + '</div></div><div style="padding:16px 20px">';
+    html += '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' + kpi(an.events, 'Independent events') + kpi(an.species, 'Species') + kpi(an.observations, 'Observations') + kpi(an.effort.cameraDays || '–', 'Camera-days') + '</tr></table>';
+    html += emailNotes(input, an, opts).map(function (n) { return '<p style="font-size:14px;line-height:1.5">' + esc(n) + '</p>'; }).join('');
+    if (rows.length) {
+      html += '<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr><th align="left" style="' + cell + '">Species</th><th align="left" style="' + cell + '">Independent events</th>' + (hasRate ? '<th align="right" style="' + cell + '">Per 100 camera-days</th>' : '') + '</tr>' +
+        rows.map(function (r) {
+          return '<tr><td style="' + cell + '">' + esc(r.species) + '</td><td width="40%" style="' + cell + '"><table cellpadding="0" cellspacing="0" width="100%"><tr><td width="' + Math.max(2, Math.round(r.events / max * 80)) + '%" bgcolor="#1B7A5A" style="font-size:10px;line-height:10px">&nbsp;</td><td style="padding-left:6px;font-size:13px">' + r.events + '</td></tr></table></td>' +
+            (hasRate ? '<td align="right" style="' + cell + '">' + (r.rate ? f1(r.rate.rate) + '<br><span style="font-size:11px;color:#555555">' + range(r.rate.low, r.rate.high, f1) + '</span>' : '–') + '</td>' : '') + '</tr>';
+        }).join('') + '</table>' + (an.independence.length > 10 ? '<p style="font-size:12px;color:#555555">Top 10 of ' + an.independence.length + ' species.</p>' : '') +
+        '<p style="font-size:12px;color:#555555">' + (an.threshold ? 'Repeat pictures of one species at one place within ' + (an.threshold >= 1440 ? '24 hours' : an.threshold + ' minutes') + ' count as one event.' : 'Repeat pictures are counted separately.') + (hasRate ? ' The smaller figures are 95% intervals.' : '') + '</p>';
+    }
+    var shown = {};
+    input.filter(function (o) { return o.featured; }).slice().reverse().forEach(function (o) {
+      var id = driveId(o.mediaLink), src = (opts.images || {})[id];
+      if (!src || shown[id]) return;
+      shown[id] = true;
+      html += '<div style="margin:14px 0"><img src="' + esc(src) + '" alt="' + esc(o.species) + '" width="320" style="max-width:100%;border-radius:8px"><div style="font-size:13px">' + esc(o.species || 'Unidentified') + ', ' + esc(o.date) + (o.station ? ', ' + esc(o.station) : '') + '</div></div>';
+    });
+    if (an.warnings.length) html += '<div style="background:#FFF7E0;border:1px solid #E5C35A;padding:10px 14px;font-size:13px"><b>Check before using these figures</b><ul style="margin:6px 0;padding-left:18px">' + an.warnings.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>';
+    return html + (input.length ? '<p style="font-size:14px">The attached file has all charts and statistics. Save it, then open it in a browser on a computer.</p>' : '') +
+      '<p><a href="' + esc(opts.siteUrl) + '" style="display:inline-block;background:#1B7A5A;color:#ffffff;padding:10px 18px;border-radius:6px;text-decoration:none;font-size:14px">Open SnapWild</a></p></div>' +
+      '<div style="padding:12px 20px;font-size:12px;color:#555555;border-top:1px solid #e5e7eb">Sent by SnapWild for The Liana Trust. To stop these emails, ask your team to remove you under Reports &gt; Email reports.</div></div>';
+  }
+
+  function emailText(input, project, an, opts) {
+    return [project + ', ' + opts.periodLabel, '', plural(an.events, 'independent event') + ', ' + an.species + ' species, ' + plural(an.observations, 'observation') + (an.effort.cameraDays ? ', ' + plural(an.effort.cameraDays, 'camera-day') : '')]
+      .concat(emailNotes(input, an, opts), [''], emailRows(an).map(function (r) { return '- ' + r.species + ': ' + r.events; }), an.warnings.length ? ['', 'Check before using these figures:'] : [], an.warnings.map(function (w) { return '- ' + w; }), ['', opts.siteUrl]).join('\n');
+  }
+
+  return { esc: esc, safeUrl: safeUrl, driveId: driveId, sections: sections, build: build, emailSubject: emailSubject, emailBody: emailBody, emailText: emailText, registerNight: registerNight, withNight: withNight, PALETTES: PALETTES };
 })();

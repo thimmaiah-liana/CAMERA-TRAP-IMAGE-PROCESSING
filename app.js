@@ -139,6 +139,7 @@
 
     setupPasscode();
     setupCameras();
+    setupEmail();
     setupNavigation();
     setupForm();
     setupSettings();
@@ -1751,6 +1752,8 @@
   var reportPeriod = 'all';
   var reportCustomMonth = '';
 
+  function daysInMonth(month, year) { return new Date(year, month, 0).getDate(); }
+
   function getPeriod() {
     var now = today(), m = reportPeriod === 'month' ? now.slice(0, 7) : reportCustomMonth;
     if (reportPeriod === 'year') return { from: now.slice(0, 4) + '-01-01', to: now.slice(0, 4) + '-12-31' };
@@ -1865,158 +1868,222 @@
     saveBlob(SnapExport.zip(out.files), fileBase() + '_camtrap-dp.zip');
   }
 
-  // ===== Email Modal =====
-  function openEmailModal() {
-    if (!state.observations.length) {
-      toast('No data to send', 'error');
-      return;
-    }
-    var modal = document.getElementById('email-modal');
-    modal.hidden = false;
-    emailList = [];
-    renderEmailList();
-    populateScheduleDays('monthly', null);
-    populateScheduleDays('yearly', 1);
-    loadScheduleConfig();
+  // ===== Email reports =====
+  var SCHEDULE_TYPES = ['weekly', 'monthly', 'yearly'];
+  var emailProject = '', emailTimer = null, emailSaves = Promise.resolve(), emailVersion = 0;
 
-    document.getElementById('close-email-modal').onclick = function () { modal.hidden = true; };
-    document.getElementById('cancel-email-btn').onclick = function () { modal.hidden = true; };
-    document.getElementById('add-email-btn').onclick = addEmailToList;
-    document.getElementById('new-email-input').onkeydown = function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); addEmailToList(); }
-    };
-    document.getElementById('send-report-btn').onclick = sendReport;
-    document.getElementById('save-schedule-btn').onclick = saveScheduleConfig;
-
-    document.getElementById('sched-yearly-month').onchange = function () {
-      var currentDay = parseInt(document.getElementById('sched-yearly-day').value) || 1;
-      populateScheduleDays('yearly', parseInt(this.value), currentDay);
-    };
-
-    // Wire checkbox toggles for schedule fields
-    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-      var chk = document.getElementById('sched-' + type + '-check');
-      var fields = document.getElementById('sched-' + type + '-fields');
-      chk.onchange = function () {
-        fields.classList.toggle('active', chk.checked);
-      };
-    });
-  }
-
-  function daysInMonth(month, year) {
-    // month: 1-12. Use year 2000 (a leap year) so Feb shows 29 for monthly picker.
-    return new Date(year || 2000, month, 0).getDate();
-  }
-
-  function populateScheduleDays(type, month, keepDay) {
-    var sel = document.getElementById('sched-' + type + '-day');
-    if (!sel) return;
-    var maxDay = type === 'monthly'
-      ? 31 // shorter months send on their last day
-      : daysInMonth(month || 1, 2000);
-    var prev = keepDay || parseInt(sel.value) || 1;
-    sel.innerHTML = '';
-    for (var d = 1; d <= maxDay; d++) {
-      var opt = document.createElement('option');
-      opt.value = d;
-      opt.textContent = d;
-      sel.appendChild(opt);
-    }
-    sel.value = Math.min(prev, maxDay);
-  }
-
-  function loadScheduleConfig() {
-    var save = document.getElementById('save-schedule-btn');
-    save.disabled = true;
-    return api('getEmailSettings', { project: state.currentProject }).then(function (r) {
-      emailList = r.emails;
+  function setupEmail() {
+    var modal = $('email-modal');
+    $('close-email-modal').onclick = closeEmailModal;
+    modal.addEventListener('mousedown', function (e) { if (e.target === modal) closeEmailModal(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modal.hidden) closeEmailModal(); });
+    $('add-email-btn').onclick = addEmails;
+    $('new-email-input').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); addEmails(); } };
+    $('email-list').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      emailList.splice(+b.dataset.index, 1);
       renderEmailList();
-      showSchedules(r.schedules);
-      save.disabled = false;
+      queueEmailSave();
+    });
+    SCHEDULE_TYPES.forEach(function (type) {
+      $('sched-' + type + '-time').innerHTML = Array.from({ length: 24 }, function (_, h) { return hourOption(h, 0); }).join('');
+      $('sched-' + type + '-check').addEventListener('change', function () { $('sched-' + type + '-fields').classList.toggle('active', this.checked); });
+      $('sched-' + type + '-check').closest('.sched').addEventListener('change', function () { $('sched-' + type + '-next').textContent = ''; queueEmailSave(); });
+    });
+    $('sched-yearly-month').addEventListener('change', function () { fillDays('yearly', +this.value, +$('sched-yearly-day').value); });
+    ['email-covers', 'email-skip-empty'].forEach(function (id) { $(id).addEventListener('change', queueEmailSave); });
+    $('email-period').addEventListener('change', function () { $('email-preview').hidden = true; });
+    $('preview-report-btn').onclick = previewReport;
+    $('send-report-btn').onclick = sendReport;
+    $('email-status').addEventListener('click', function (e) { if (e.target.closest('button')) saveEmailSettings(); });
+  }
+
+  function hourOption(h, m) {
+    var at = function (n) { return String(n % 24).padStart(2, '0') + ':' + String(m).padStart(2, '0'); };
+    return '<option value="' + at(h) + '">between ' + at(h) + ' and ' + at(h + 1) + '</option>';
+  }
+
+  function ordinal(n) { return n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); }
+
+  function fillDays(type, month, keep) {
+    var max = type === 'monthly' ? 31 : daysInMonth(month, 2000);
+    $('sched-' + type + '-day').innerHTML = Array.from({ length: max }, function (_, i) {
+      return '<option value="' + (i + 1) + '">' + (type === 'monthly' ? 'on the ' + ordinal(i + 1) + (i > 27 ? ' (or last day)' : '') : i + 1) + '</option>';
+    }).join('');
+    $('sched-' + type + '-day').value = Math.min(keep || 1, max);
+  }
+
+  function openEmailModal() {
+    var project = emailProject = state.currentProject, now = today();
+    emailVersion++;
+    $('email-modal').hidden = false;
+    $('email-fields').disabled = true;
+    $('email-preview').hidden = true;
+    $('email-status').textContent = 'Loading…';
+    $('new-email-input').value = '';
+    var month = now.slice(0, 7), first = month + '-01', end = SnapStats.dayString(SnapStats.dayNumber(first) - 1), shown = getPeriod();
+    var name = function (d) { return new Date(d + 'T12:00').toLocaleString('default', { month: 'long', year: 'numeric' }); };
+    var weekAgo = SnapStats.dayString(SnapStats.dayNumber(now) - 6);
+    var choices = [
+      { from: end.slice(0, 7) + '-01', to: end, label: name(end), text: 'Last month (' + name(end) + ')' },
+      { from: weekAgo, to: now, label: formatDate(weekAgo) + ' to ' + formatDate(now), text: 'Last 7 days' },
+      { from: first, to: now, label: name(now) + ' so far', text: 'This month so far' },
+      { from: '', to: '', label: 'All records', text: 'All records' }
+    ];
+    // Whatever Reports is showing comes first, so what you see is what you send.
+    if (shown.from) choices.unshift({ from: shown.from, to: shown.to, label: getReportPeriodLabel(), text: 'As shown in Reports (' + getReportPeriodLabel() + ')' });
+    else choices.unshift(choices.pop());
+    $('email-period').innerHTML = choices.map(function (c, i) { return '<option value="' + i + '">' + escapeHtml(c.text) + '</option>'; }).join('');
+    $('email-period').choices = choices;
+
+    emailSaves.then(function () { return api('getEmailSettings', { project: project }); }).then(function (r) {
+      if (emailProject !== project || $('email-modal').hidden) return;
+      if (!r.options) throw new Error('The backend is out of date. Paste the new version into Apps Script and deploy it.');
+      emailList = r.emails;
+      SCHEDULE_TYPES.forEach(function (type) {
+        var s = r.schedules[type], time = $('sched-' + type + '-time');
+        $('sched-' + type + '-check').checked = !!s;
+        $('sched-' + type + '-fields').classList.toggle('active', !!s);
+        if (type !== 'weekly') fillDays(type, s ? s.month : 1, s ? s.dayOfMonth : 1);
+        else $('sched-weekly-day').value = s ? s.dayOfWeek : 1;
+        if (type === 'yearly') $('sched-yearly-month').value = s ? s.month : 1;
+        var at = s ? String(s.hour).padStart(2, '0') + ':' + String(s.minute).padStart(2, '0') : '08:00';
+        if (s && s.minute) time.insertAdjacentHTML('afterbegin', hourOption(s.hour, s.minute));
+        time.value = at;
+      });
+      $('email-covers').value = r.options.covers;
+      $('email-skip-empty').checked = r.options.skipEmpty;
+      renderEmailList();
+      showEmailState(r);
+      $('email-status').textContent = '';
+      $('email-fields').disabled = false;
     }).catch(function (e) {
-      toast('Could not load the email settings: ' + e.message, 'error');
+      if (emailProject === project) $('email-status').textContent = 'Could not load: ' + e.message;
     });
   }
 
-  function showSchedules(schedules) {
-    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-      var s = schedules[type];
-      document.getElementById('sched-' + type + '-check').checked = !!s;
-      document.getElementById('sched-' + type + '-fields').classList.toggle('active', !!s);
-      if (!s) return;
-      document.getElementById('sched-' + type + '-time').value = String(s.hour).padStart(2, '0') + ':' + String(s.minute).padStart(2, '0');
-      if (type === 'weekly') document.getElementById('sched-weekly-day').value = s.dayOfWeek;
-      else {
-        if (type === 'yearly') document.getElementById('sched-yearly-month').value = s.month;
-        populateScheduleDays(type, s.month, s.dayOfMonth);
-      }
-    });
-  }
-
-  function saveScheduleConfig() {
-    var btn = document.getElementById('save-schedule-btn'), out = {};
-    ['weekly', 'monthly', 'yearly'].forEach(function (type) {
-      if (!document.getElementById('sched-' + type + '-check').checked) return;
-      var t = (document.getElementById('sched-' + type + '-time').value || '08:00').split(':');
-      out[type] = { hour: +t[0], minute: +t[1] };
-      if (type === 'weekly') out[type].dayOfWeek = +document.getElementById('sched-weekly-day').value;
-      else out[type].dayOfMonth = +document.getElementById('sched-' + type + '-day').value;
-      if (type === 'yearly') out[type].month = +document.getElementById('sched-yearly-month').value;
-    });
-    if (Object.keys(out).length && !emailList.length) { toast('Add at least one recipient first', 'error'); return; }
-    btn.disabled = true;
-    emailSaved.then(function () { return api('saveSchedules', { project: state.currentProject, schedules: out }); })
-      .then(function (r) { showSchedules(r.schedules); toast('Schedule saved', 'success'); })
-      .catch(function (e) { toast('Schedule not saved: ' + e.message, 'error'); })
-      .finally(function () { btn.disabled = false; });
+  function closeEmailModal() {
+    if (/@/.test($('new-email-input').value) && !addEmails()) return;
+    if (emailTimer) saveEmailSettings();
+    $('email-modal').hidden = true;
+    $('email-report-btn').focus();
   }
 
   function renderEmailList() {
-    var container = document.getElementById('email-list');
-    if (!emailList.length) {
-      container.innerHTML = '<p style="color:var(--text-secondary);font-size:13px">No recipients added yet.</p>';
-      return;
-    }
-    container.innerHTML = emailList.map(function (email, i) {
-      return '<span class="badge" style="display:inline-flex;align-items:center;gap:4px;margin:4px;padding:4px 10px;background:var(--primary-light);border-radius:16px;font-size:13px">' +
-        escapeHtml(email) +
-        '<button type="button" data-index="' + i + '" style="background:none;border:none;cursor:pointer;color:var(--text-secondary);font-size:16px;line-height:1;padding:0 2px">&times;</button>' +
-        '</span>';
-    }).join('');
+    $('email-list').innerHTML = emailList.length ? emailList.map(function (email, i) {
+      return '<span class="email-chip">' + escapeHtml(email) + '<button type="button" data-index="' + i + '" aria-label="Remove ' + escapeHtml(email) + '">&times;</button></span>';
+    }).join('') : '<p class="email-hint">Nobody yet.</p>';
+    var n = emailList.length;
+    $('send-report-btn').disabled = !n;
+    $('send-report-btn').textContent = n ? 'Send now to ' + n + (n === 1 ? ' person' : ' people') : 'Send now';
+    warnNoRecipients();
+  }
 
-    container.querySelectorAll('button[data-index]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        emailList.splice(parseInt(btn.getAttribute('data-index')), 1);
-        renderEmailList();
-        saveEmailList();
+  function warnNoRecipients() {
+    $('email-no-recipients').hidden = !!emailList.length || !SCHEDULE_TYPES.some(function (t) { return $('sched-' + t + '-check').checked; });
+  }
+
+  // Returns false when something typed is not a valid address.
+  function addEmails() {
+    var input = $('new-email-input');
+    var found = input.value.split(/[\s,;]+/).map(function (s) { return s.replace(/^<|>$/g, ''); }).filter(Boolean), bad = [], before = emailList.length;
+    found.forEach(function (e) {
+      if (!/^[^\s@,;=]+@[^\s@,;]+\.[^\s@,;]+$/.test(e)) { bad.push(e); return; }
+      if (!emailList.some(function (x) { return x.toLowerCase() === e.toLowerCase(); })) emailList.push(e);
+    });
+    if (emailList.length > 10) { emailList.length = 10; toast('At most 10 recipients are allowed', 'error'); }
+    input.value = bad.join(' ');
+    if (bad.length) toast('Not a valid address: ' + bad.join(', '), 'error');
+    if (emailList.length !== before) { renderEmailList(); queueEmailSave(); }
+    return !bad.length;
+  }
+
+  function queueEmailSave() {
+    warnNoRecipients();
+    $('email-status').textContent = 'Saving…';
+    clearTimeout(emailTimer);
+    emailTimer = setTimeout(saveEmailSettings, 700);
+  }
+
+  function saveEmailSettings() {
+    clearTimeout(emailTimer);
+    emailTimer = null;
+    var project = emailProject, version = ++emailVersion, schedules = {};
+    SCHEDULE_TYPES.forEach(function (type) {
+      if (!$('sched-' + type + '-check').checked) return;
+      var t = $('sched-' + type + '-time').value.split(':');
+      schedules[type] = { hour: +t[0], minute: +t[1] };
+      if (type === 'weekly') schedules[type].dayOfWeek = +$('sched-weekly-day').value;
+      else schedules[type].dayOfMonth = +$('sched-' + type + '-day').value;
+      if (type === 'yearly') schedules[type].month = +$('sched-yearly-month').value;
+    });
+    var data = { project: project, emails: emailList.slice(), schedules: schedules, options: { covers: $('email-covers').value, skipEmpty: $('email-skip-empty').checked } };
+    $('email-status').textContent = 'Saving…';
+    emailSaves = emailSaves.then(function () { return api('saveEmailSettings', data); }).then(function (r) {
+      if (version !== emailVersion || emailTimer) return true;
+      showEmailState(r);
+      $('email-status').textContent = 'All changes saved';
+      return true;
+    }, function (e) {
+      if (version === emailVersion) $('email-status').innerHTML = '<span class="queue-failed">Not saved: ' + escapeHtml(e.message) + '</span> <button type="button" class="btn-secondary btn-sm">Try again</button>';
+      toast('Email settings not saved: ' + e.message, 'error');
+      return false;
+    });
+    return emailSaves;
+  }
+
+  function showEmailState(r) {
+    SCHEDULE_TYPES.forEach(function (type) {
+      var s = r.schedules[type];
+      $('sched-' + type + '-next').textContent = s && s.next ? 'Next: ' + new Date(s.next + 'T12:00').toLocaleDateString('default', { weekday: 'long' }) + ' ' + formatDate(s.next) + ', covering ' + s.nextPeriod + '.' : '';
+    });
+    $('email-log').innerHTML = r.log.length ? r.log.map(function (l) {
+      var ok = l.status === 'Sent' || l.status === 'Skipped';
+      return '<li><span class="' + (ok ? 'email-ok' : 'queue-failed') + '">' + escapeHtml(l.status) + '</span> ' + escapeHtml(l.report) + ', ' + escapeHtml(l.period) + '<span class="email-hint">' + escapeHtml(new Date(l.time).toLocaleString('default', { dateStyle: 'medium', timeStyle: 'short' })) +
+        (l.recipients ? ', to ' + l.recipients + (l.recipients === 1 ? ' person' : ' people') : '') + (l.detail ? '. ' + escapeHtml(l.detail) : '') + '</span></li>';
+    }).join('') : '<li class="email-hint">None yet.</li>';
+  }
+
+  function chosenReport() {
+    var c = $('email-period').choices[+$('email-period').value];
+    return { project: emailProject, period: { from: c.from, to: c.to, label: c.label }, threshold: indepThreshold };
+  }
+
+  function busy(btn, text, work) {
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = text;
+    return work().catch(function (e) { toast(e.message, 'error'); }).then(function () { btn.disabled = false; btn.textContent = label; });
+  }
+
+  function previewReport() {
+    var data = chosenReport(), pick = $('email-period').value;
+    busy($('preview-report-btn'), 'Preparing…', function () {
+      return api('previewReport', data).then(function (r) {
+        if ($('email-period').value !== pick || emailProject !== data.project) return;
+        $('email-preview-subject').textContent = r.subject;
+        $('email-preview-frame').srcdoc = r.html;
+        $('email-preview').hidden = false;
+        $('email-preview').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
     });
   }
 
-  function addEmailToList() {
-    var input = document.getElementById('new-email-input');
-    var email = input.value.trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      toast('Enter a valid email address', 'error');
-      return;
-    }
-    if (emailList.indexOf(email) !== -1) {
-      toast('Email already in list', 'error');
-      return;
-    }
-    emailList.push(email);
-    input.value = '';
-    renderEmailList();
-    saveEmailList();
-  }
-
-  var emailSaved = Promise.resolve();
-
-  function saveEmailList() {
-    emailSaved = api('saveEmailList', { project: state.currentProject, emails: emailList }).catch(function (e) {
-      toast('Recipients not saved: ' + e.message, 'error');
-      loadScheduleConfig();
-    });
+  function sendReport() {
+    if ($('new-email-input').value.trim() && !addEmails()) return;
+    var data = chosenReport();
+    busy($('send-report-btn'), 'Sending…', function () {
+      // The list on screen must be stored before anything goes out.
+      return (emailTimer ? saveEmailSettings() : emailSaves).then(function (saved) {
+        if (saved === false) throw new Error('Not sent, because the recipients could not be saved');
+        return api('sendReport', data);
+      }).then(function (r) {
+        if (r.failed && r.failed.length) toast('Sent to ' + r.sent + ', but not to ' + r.failed.join(', '), 'error');
+        else toast('Report sent to ' + r.sent + (r.sent === 1 ? ' person' : ' people'), 'success');
+        return api('getEmailSettings', { project: data.project }).then(function (s) { if (emailProject === data.project && !emailTimer) showEmailState(s); }, function () {});
+      });
+    }).then(renderEmailList);
   }
 
   // ===== Ripple Effect =====
@@ -2913,24 +2980,5 @@
   }
 
   function isVideoObs(o) { return VIDEO_EXT_RE.test(o.fileName) || isVideoUrl(o.mediaLink); }
-
-  function sendReport() {
-    if (!emailList.length) { toast('Add at least one recipient', 'error'); return; }
-    var btn = document.getElementById('send-report-btn'), p = getPeriod();
-    btn.querySelector('.btn-text').hidden = true;
-    btn.querySelector('.btn-loading').hidden = false;
-    btn.disabled = true;
-    emailSaved.then(function () { return api('sendReport', { project: state.currentProject, period: { from: p.from, to: p.to, label: getReportPeriodLabel() } }); })
-      .then(function (r) {
-        toast('Report sent to ' + r.sent + ' recipient(s)', 'success');
-        document.getElementById('email-modal').hidden = true;
-      })
-      .catch(function (e) { toast('Send failed: ' + e.message, 'error'); })
-      .finally(function () {
-        btn.querySelector('.btn-text').hidden = false;
-        btn.querySelector('.btn-loading').hidden = true;
-        btn.disabled = false;
-      });
-  }
 
 })();

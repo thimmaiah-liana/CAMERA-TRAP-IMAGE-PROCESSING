@@ -566,6 +566,13 @@ var SnapStats = (function () {
     out.effort = { cameraDays: cameraDays, stations: stations, linkedEvents: linked.length };
     if (!cameraDays) warnings.push(deployments.length ? 'No recorded camera was running in this period, so detection rates cannot be calculated.' : 'No camera deployments are recorded, so detection rates cannot be calculated. Add them under Cameras.');
     else if (linked.length < events.length) warnings.push((events.length - linked.length) + ' of ' + events.length + ' events do not match a camera deployment and are left out of detection rates.');
+    var lastSeen = {};
+    input.forEach(function (o) { if (o.deployment && o.date > (lastSeen[o.deployment.station] || '')) lastSeen[o.deployment.station] = o.date; });
+    var quiet = stations.filter(function (s) {
+      var end = s.dates.reduce(function (m, d) { return d > m ? d : m; }, '');
+      return !lastSeen[s.station] || dayNumber(end) - dayNumber(lastSeen[s.station]) > 7;
+    });
+    if (quiet.length) warnings.push('Cards may be missing: ' + quiet.map(function (s) { return s.station + (lastSeen[s.station] ? ' (last record ' + lastSeen[s.station] + ')' : ' (no records)'); }).join(', ') + '. These cameras count as running, so detection rates are too low if a card has not been imported.');
     var untimed = animals.filter(function (o) { return !o.time; }).length;
     if (untimed) warnings.push(untimed + ' observation(s) have no valid time and are left out of activity analysis.');
     var guessed = animals.filter(function (o) { return o.timeSource === 'file date'; }).length;
