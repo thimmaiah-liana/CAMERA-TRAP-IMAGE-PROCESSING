@@ -975,8 +975,77 @@ var SnapReport = (function () {
     return ch.config;
   }
 
+  // Copied into the report file as text, so it cannot use anything outside itself.
+  function hourControls(chart, days, wholeLabel) {
+    var DAY = 86400000, box = document.getElementById('hour-query'), whole = chart.data.datasets[0].data.slice();
+    var names = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    var dates = Object.keys(days).filter(Boolean).sort(), years = [], span = 'all', year, pos = {};
+    var num = function (d) { return Date.parse(d + 'T00:00:00Z') / DAY; }, str = function (n) { return new Date(n * DAY).toISOString().slice(0, 10); };
+    var monday = function (n) { return n - (new Date(n * DAY).getUTCDay() + 6) % 7; };
+    var make = function (tag, parent) { return parent.appendChild(document.createElement(tag)); };
+    if (!dates.length) return;
+    dates.forEach(function (d) { if (years[0] !== d.slice(0, 4)) years.unshift(d.slice(0, 4)); });
+
+    // A choice that could only show one thing is left out.
+    var last = dates[dates.length - 1], kinds = [['all', 'Whole report']];
+    if (monday(num(dates[0])) !== monday(num(last))) kinds.push(['week', 'Week']);
+    if (dates[0].slice(0, 7) !== last.slice(0, 7)) kinds.push(['month', 'Month']);
+    if (years.length > 1) kinds.push(['year', 'Year']);
+    if (kinds.length < 2) return;
+    var row = make('div', box), slider, label, select, buttons = kinds.map(function (k) {
+      var b = make('button', row);
+      b.type = 'button';
+      b.textContent = k[1];
+      b.onclick = function () { span = k[0]; show(); };
+      return b;
+    });
+    select = make('select', row);
+    select.setAttribute('aria-label', 'Year');
+    years.forEach(function (y) { make('option', select).textContent = y; });
+    select.onchange = function () { setYear(select.value); show(); };
+    slider = make('input', box);
+    slider.type = 'range';
+    slider.min = 0;
+    slider.oninput = function () { pos[span] = +slider.value; show(); };
+    label = make('p', box);
+
+    function setYear(y) {
+      var end = dates.filter(function (d) { return d.slice(0, 4) === y; }).pop();
+      year = y;
+      pos.week = Math.floor((num(end) - monday(num(y + '-01-01'))) / 7);
+      if (pos.month === undefined) pos.month = +end.slice(5, 7) - 1;
+    }
+
+    function show() {
+      var from = '', to = '9', text = wholeLabel, counts = whole, first = monday(num(year + '-01-01'));
+      if (span === 'week') { from = str(first + pos.week * 7); to = str(first + pos.week * 7 + 6); text = from + ' to ' + to; }
+      if (span === 'month') { from = year + '-' + (pos.month < 9 ? '0' : '') + (pos.month + 1); to = from + '-31'; text = names[pos.month] + ' ' + year; }
+      if (span === 'year') { from = year; to = year + '-12-31'; text = year; }
+      if (span !== 'all') {
+        counts = whole.map(function () { return 0; });
+        dates.forEach(function (d) { if (d >= from && d <= to) Object.keys(days[d]).forEach(function (h) { counts[h] += days[d][h]; }); });
+      }
+      var n = counts.reduce(function (a, b) { return a + b; }, 0);
+      buttons.forEach(function (b, i) { b.setAttribute('aria-pressed', String(kinds[i][0] === span)); });
+      select.style.display = span === 'all' || years.length < 2 ? 'none' : '';
+      slider.style.display = span === 'week' || span === 'month' ? '' : 'none';
+      slider.max = span === 'month' ? 11 : Math.floor((num(year + '-12-31') - first) / 7);
+      slider.value = pos[span] || 0;
+      slider.setAttribute('aria-label', span === 'month' ? 'Month' : 'Week');
+      slider.setAttribute('aria-valuetext', text);
+      label.textContent = text + ': ' + (n ? n + ' observation' + (n === 1 ? '' : 's') : 'no observations');
+      chart.data.datasets[0].data = counts;
+      chart.update('none');
+      var img = chart.canvas.parentNode.querySelector('.p-img');
+      if (img) img.src = chart.canvas.toDataURL();
+    }
+    setYear(years[0]);
+    show();
+  }
+
   function bar(labels, data, color, horizontal, pal) {
     var s = axes(pal, '', '');
+    s.y.ticks.precision = 0;
     if (horizontal) { s = { x: s.y, y: s.x }; s.y.ticks.autoSkip = false; }
     return { type: 'bar', data: { labels: labels, datasets: [{ data: data, backgroundColor: color, borderRadius: 4 }] }, options: { indexAxis: horizontal ? 'y' : 'x', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: s } };
   }
@@ -984,7 +1053,7 @@ var SnapReport = (function () {
   var CSS = '*{margin:0;padding:0;box-sizing:border-box}body{font-family:Inter,-apple-system,system-ui,sans-serif;color:#1a1a2e;background:#fff;line-height:1.5}' +
     '.header{background:#145D44;color:#fff;padding:32px 40px;margin-bottom:28px}.header h1{font-size:28px}.header p{opacity:.9;font-size:14px}' +
     '.content{max-width:960px;margin:0 auto;padding:0 24px 40px}h2{font-size:18px;margin:32px 0 14px;border-bottom:2px solid #1B7A5A;padding-bottom:6px;color:#1B7A5A}' +
-    '.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:24px}.kpi{background:#f0f9f5;border:1px solid #d4ede3;border-radius:12px;padding:18px;text-align:center}.kpi b{display:block;font-size:30px;color:#1B7A5A}.kpi span{font-size:13px;color:#555}' +
+    '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-bottom:24px}.kpi{background:#f0f9f5;border:1px solid #d4ede3;border-radius:12px;padding:18px;text-align:center}.kpi b{display:block;font-size:30px;color:#1B7A5A}.kpi span{font-size:13px;color:#555}' +
     '.charts{display:grid;grid-template-columns:1fr 1fr;gap:18px}.charts .wide{grid-column:1/-1}' +
     '.an-card{background:#fafafa;border:1px solid #e5e7eb;border-radius:12px;padding:18px;margin-bottom:18px;min-width:0}.an-card h3{font-size:15px;margin-bottom:4px}.an-sub{font-size:12px;color:#5b6472;margin:4px 0 10px}.an-line{font-size:14px;margin:8px 0}' +
     '.an-warn{background:#FFF7E0;border:1px solid #E5C35A;border-radius:12px;padding:14px 18px;margin-bottom:18px;font-size:13px}.an-warn ul{padding-left:18px;margin-top:4px}' +
@@ -992,34 +1061,39 @@ var SnapReport = (function () {
     'table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px 10px;text-align:left;border-bottom:1px solid #e5e7eb}th{background:#f0f9f5;color:#145D44}.num{text-align:right;font-variant-numeric:tabular-nums}' +
     '.featured{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}.feat{border:1px solid #E5C35A;border-radius:12px;overflow:hidden;background:#FFFBEB}.feat img{width:100%;height:180px;object-fit:cover;display:block}.feat div{padding:10px 14px;font-size:13px}.feat strong{display:block;font-size:15px}' +
     '.footer{margin-top:40px;padding:20px;border-top:2px solid #e5e7eb;font-size:12px;color:#666;text-align:center}.pdf-btn{position:fixed;bottom:24px;right:24px;background:#1B7A5A;color:#fff;border:0;padding:12px 22px;border-radius:10px;cursor:pointer;font-size:14px;font-weight:600}' +
-    '.p-img{display:none;max-width:100%}@media print{.pdf-btn,canvas{display:none!important}.p-img{display:block!important}.an-chart{height:auto!important}.charts{grid-template-columns:1fr}.an-card,.feat{break-inside:avoid}}' +
+    '.hq button,.hq select{font:inherit;font-size:12px;padding:4px 10px;margin:4px 6px 4px 0;border:1px solid #1B7A5A;border-radius:6px;background:#fff;color:#145D44;cursor:pointer}.hq button[aria-pressed=true]{background:#1B7A5A;color:#fff}.hq input{display:block;width:100%;accent-color:#1B7A5A}.hq p{font-size:12px;color:#5b6472;margin:4px 0}' +
+    '.p-img{display:none;max-width:100%}@media print{.pdf-btn,canvas,.hq div,.hq input{display:none!important}.p-img{display:block!important}.an-chart{height:auto!important}.charts{grid-template-columns:1fr}.an-card,.feat{break-inside:avoid}}' +
     '@media(max-width:640px){.kpis{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.header{padding:24px}}';
 
   // opts: periodLabel, chartJs (source text), chartUrls (fallback), thumbs {driveId: dataUri}, customFields, generated
   function build(input, project, an, opts) {
     var pal = PALETTES.light, charts = [];
     var obs = SnapStats.collapseEvents(input).filter(function (o) { return o.cls === 'animal' && o.species; });
-    var individuals = 0, sp = {}, spObs = {}, hours = new Array(24).fill(0), dates = {}, locs = {}, beh = {};
+    var individuals = 0, sp = {}, spObs = {}, hours = new Array(24).fill(0), dayHours = {}, dates = {}, locs = {}, beh = {};
     obs.forEach(function (o) {
       individuals += o.count;
       sp[o.species] = (sp[o.species] || 0) + o.count; spObs[o.species] = (spObs[o.species] || 0) + 1;
-      if (o.time) hours[parseInt(o.time, 10)]++;
+      if (o.time) {
+        var h = parseInt(o.time, 10), day = dayHours[o.date] = dayHours[o.date] || {};
+        hours[h]++;
+        day[h] = (day[h] || 0) + 1;
+      }
       if (o.date) dates[o.date] = (dates[o.date] || 0) + 1;
       if (o.locationName) locs[o.locationName] = (locs[o.locationName] || 0) + 1;
       if (o.behavior) beh[o.behavior] = (beh[o.behavior] || 0) + 1;
     });
     var byValue = function (m) { return Object.keys(m).sort(function (a, b) { return m[b] - m[a] || (a < b ? -1 : 1); }); };
     var spNames = byValue(sp), days = Object.keys(dates).sort(), behNames = byValue(beh);
-    var add = function (id, title, wide, h, config) {
+    var add = function (id, title, wide, h, config, extra) {
       charts.push({ id: id, config: config });
-      return '<section class="an-card' + (wide ? ' wide' : '') + '"><h3>' + title + '</h3>' + chartBox(id, h) + '</section>';
+      return '<section class="an-card' + (wide ? ' wide' : '') + '"><h3>' + title + '</h3>' + (extra || '') + chartBox(id, h) + '</section>';
     };
     var top = spNames.slice(0, 12);
     var overview = '<div class="charts">' +
       add('c-species', 'Individuals by species', false, Math.max(200, top.length * 28 + 40), bar(top, top.map(function (s) { return sp[s]; }), pal.main, true, pal)) +
       (behNames.length ? add('c-behavior', 'Observations by behaviour', false, Math.max(200, behNames.length * 28 + 40), bar(behNames, behNames.map(function (s) { return beh[s]; }), pal.series[1], true, pal)) : '') +
-      add('c-hours', 'Observations by hour', false, 220, bar(hours.map(function (_, i) { return (i < 10 ? '0' : '') + i; }), hours, pal.main, false, pal)) +
-      add('c-days', 'Observations by date', false, 220, bar(days, days.map(function (d) { return dates[d]; }), pal.main, false, pal)) + '</div>';
+      add('c-hours', 'Observations by hour', false, 220, bar(hours.map(function (_, i) { return (i < 10 ? '0' : '') + i; }), hours, pal.main, false, pal), '<div id="hour-query" class="hq"></div>') +
+      add('c-days', 'Observations by date', !behNames.length, 220, bar(days, days.map(function (d) { return dates[d]; }), pal.main, false, pal)) + '</div>';
 
     var featured = obs.filter(function (o) { return o.featured && safeUrl(o.mediaLink); }).slice(-12).reverse();
     var featHtml = featured.length ? '<h2>Featured media</h2><div class="featured">' + featured.map(function (o) {
@@ -1030,7 +1104,6 @@ var SnapReport = (function () {
 
     var sec = sections(an, 'light', 'an-');
     charts = charts.concat(sec.charts.map(function (c) { return { id: c.id, config: withNight(c) }; }));
-    var log = obs.slice().sort(function (a, b) { return (b.date + b.time).localeCompare(a.date + a.time); });
     var lib = opts.chartJs ? '<script>' + opts.chartJs.replace(/<\/script/gi, '<\\/script') + '</' + 'script>'
       : (opts.chartUrls || []).map(function (u, i) {
           return i === 0 ? '<script src="' + u + '"></' + 'script>' : '<script>window.Chart||document.write(\'<script src="' + u + '"><\\/script>\')</' + 'script>';
@@ -1040,16 +1113,14 @@ var SnapReport = (function () {
       '<button class="pdf-btn" onclick="window.print()">Save as PDF</button>' +
       '<div class="header"><h1>' + esc(project) + '</h1><p>SnapWild camera trap report, ' + esc(opts.periodLabel) + (days.length ? ' (' + days[0] + ' to ' + days[days.length - 1] + ')' : '') + '</p><p>Generated ' + esc(opts.generated) + '</p></div><div class="content">' +
       '<div class="kpis"><div class="kpi"><b>' + obs.length + '</b><span>Observations</span></div><div class="kpi"><b>' + spNames.length + '</b><span>Species</span></div><div class="kpi"><b>' + individuals + '</b><span>Individuals counted</span></div>' +
-      '<div class="kpi"><b>' + (an.effort.cameraDays || days.length) + '</b><span>' + (an.effort.cameraDays ? 'Camera-days' : 'Days with detections') + '</span></div></div>' +
+      '<div class="kpi"><b>' + (an.effort.cameraDays || days.length) + '</b><span>' + (an.effort.cameraDays ? 'Camera-days' : 'Days with detections') + '</span></div>' + (an.falseTriggers.total ? '<div class="kpi"><b>' + an.falseTriggers.total + '</b><span>False triggers</span></div>' : '') + '</div>' +
       featHtml + '<h2>Overview</h2>' + overview + '<h2>Statistical analysis</h2>' + sec.html +
       '<h2>Species</h2>' + table(['Species', 'Individuals', 'Observations'], spNames.map(function (s) { return [esc(s), sp[s], spObs[s]]; }), 1) +
       '<h2>Locations</h2>' + table(['Location', 'Observations'], byValue(locs).map(function (l) { return [esc(l), locs[l]]; }), 1) +
-      '<h2>Observation log</h2>' + (log.length > 500 ? '<p class="an-sub">The latest 500 of ' + log.length + '. Export the CSV for all of them.</p>' : '') +
-      table(['Date', 'Time', 'Species', 'Count', 'Behaviour', 'Location', 'Notes'], log.slice(0, 500).map(function (o) { return [esc(o.date), esc(o.time), esc(o.species), o.count, esc(o.behavior), esc(o.locationName), esc(o.notes)]; }), 7) +
-      '<div class="footer">Generated by SnapWild, The Liana Trust</div></div><script>(function(){var charts=' + json(charts) + ';' +
+      '<div class="footer">Generated by SnapWild, The Liana Trust. Single records are in SnapWild, under Observations.</div></div><script>(function(){var charts=' + json(charts) + ';' +
       'if(typeof Chart==="undefined"){charts.forEach(function(c){var e=document.getElementById(c.id);var p=document.createElement("p");p.textContent="Chart unavailable. Connect to the internet and reopen this file.";e.replaceWith(p);});return;}' +
-      registerNight.toString() + 'registerNight(Chart);Chart.defaults.animation=false;charts.forEach(function(c){var e=document.getElementById(c.id);new Chart(e,c.config);' +
-      'try{var i=new Image();i.className="p-img";i.src=e.toDataURL();e.parentNode.appendChild(i);}catch(x){}});})();</' + 'script></body></html>';
+      registerNight.toString() + hourControls.toString() + 'var made={};registerNight(Chart);Chart.defaults.animation=false;charts.forEach(function(c){var e=document.getElementById(c.id);made[c.id]=new Chart(e,c.config);' +
+      'try{var i=new Image();i.className="p-img";i.src=e.toDataURL();e.parentNode.appendChild(i);}catch(x){}});hourControls(made["c-hours"],' + json(dayHours) + ',' + json(opts.periodLabel) + ');})();</' + 'script></body></html>';
   }
 
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }

@@ -33,6 +33,7 @@ If something is wrong, choose the previous version in **Manage deployments** and
 
 ## Automatic emails
 
+- The downloaded and the emailed report are the same file: summaries, charts and statistics, without the list of single records. Export those from **Observations**.
 - Reports go out within the hour chosen under **Reports > Email Report**. If Google is unavailable, SnapWild keeps trying and can still send up to 3 days late, for the original period.
 - **Recent emails** in the same window shows what was sent, skipped or failed. Google also emails the script's owner when a scheduled run fails.
 - SnapWild can tell when Google rejects an address, but not when an accepted email bounces later. Bounce messages go to the Trust's inbox.
