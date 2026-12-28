@@ -70,7 +70,9 @@
 
   // Every call is a POST so the passcode never appears in a web address.
   function api(action, data) {
-    return fetch(state.scriptUrl, { method: 'POST', body: JSON.stringify(Object.assign({}, data, { action: action, key: teamKey() })) })
+    // A dropped connection can hang for ever. Big parts get longer, for slow field connections.
+    var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, /^upload/.test(action) ? 1200000 : 390000);
+    return fetch(state.scriptUrl, { method: 'POST', signal: stop.signal, body: JSON.stringify(Object.assign({}, data, { action: action, key: teamKey() })) })
       .then(function (res) {
         return res.json().catch(function () { throw new Error('The server gave an unreadable answer (' + res.status + ')'); });
       }, function () {
@@ -86,7 +88,7 @@
         if (err.code === 'SETUP') showPasscode(err.message);
         if (!err.code && err.message === 'Unknown action') err.message = 'The backend is out of date. Paste the new version into Apps Script and deploy it.';
         throw err;
-      });
+      }).finally(function () { clearTimeout(timer); });
   }
 
   function showPasscode(message) {
@@ -109,25 +111,95 @@
     });
   }
 
-  // ===== Upload queue status =====
+  // ===== Upload panel =====
   var queue = SnapImport.createQueue(api, showQueue);
-  var lastSaved = 0, queueCounts = { pending: 0, reading: 0, card: [], failed: [] };
+  var lastSaved = 0, lastDuplicates = 0, panelTimer = null, hideTimer = null, panelRows = '';
+  var uploads = { pending: [], failed: [], card: [], locked: [], leftover: [], onCard: 0 };
+  var MAX_ROWS = 200;
+
+  function setupUploads() {
+    var act = {
+      retry: queue.retry,
+      allow: function () { return queue.allowFolder(); },
+      discard: function () {
+        var stuck = uploads.failed.concat(uploads.card);
+        if (confirm('Discard ' + stuck.length + ' item(s) that are not uploading? Their tags will be lost. The files on your card are not touched.')) return queue.discard(stuck);
+      },
+      forget: function () {
+        if (confirm('Stop trying to delete ' + uploads.leftover.length + ' temporary file(s)? They are already uploaded. You can delete them yourself from the folder.')) return queue.forget(uploads.leftover);
+      }
+    };
+    document.getElementById('upload-notes').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (b) Promise.resolve().then(act[b.dataset.act]).catch(function (err) { toast(err.message, 'error'); });
+    });
+    document.getElementById('upload-toggle').addEventListener('click', function () {
+      var list = document.getElementById('upload-list'), hide = !list.classList.contains('collapsed');
+      list.classList.toggle('collapsed', hide);
+      this.textContent = hide ? 'Show files' : 'Hide files';
+      this.setAttribute('aria-expanded', String(!hide));
+    });
+    window.addEventListener('offline', queue.notify);
+  }
 
   function showQueue(c) {
-    queueCounts = c;
-    var el = document.getElementById('queue-status');
+    uploads = c;
     if (c.saved > lastSaved) { state.dataFetched = false; lastSaved = c.saved; }
-    var stuck = c.failed.concat(c.card);
-    el.hidden = !c.pending && !stuck.length;
-    if (el.hidden) return;
-    el.innerHTML = (c.pending ? '<span>' + c.pending + ' waiting to upload' + (navigator.onLine ? '' : ' (offline)') + (c.reading ? '. Keep the card in and this page open.' : '') + '</span>' : '') +
-      (c.card.length ? '<span class="queue-failed">' + c.card.length + ' tagged but not uploaded. Choose the same card again to finish.</span>' : '') +
-      (c.failed.length ? '<span class="queue-failed" title="' + escapeHtml(c.failed[0].error) + '">' + c.failed.length + ' failed: ' + escapeHtml(c.failed[0].error) + '</span><button type="button" class="btn-secondary btn-sm" id="queue-retry">Try again</button>' : '') +
-      (stuck.length ? '<button type="button" class="btn-ghost" id="queue-discard" title="Discard items that are not uploading">Discard</button>' : '');
-    if (c.failed.length) document.getElementById('queue-retry').onclick = queue.retry;
-    if (stuck.length) document.getElementById('queue-discard').onclick = function () {
-      if (confirm('Discard ' + stuck.length + ' item(s) that are not uploading? Their tags will be lost. The files on your card are not touched.')) queue.remove(stuck.map(function (i) { return i.id; }));
-    };
+    if (c.duplicates > lastDuplicates) { toast((c.duplicates - lastDuplicates) + ' file(s) were already in this project, so they were not added again'); lastDuplicates = c.duplicates; }
+    var el = document.getElementById('upload-panel'), notes = [], btn = function (act, text) { return ' <button type="button" class="btn-secondary btn-sm" data-act="' + act + '">' + text + '</button>'; };
+    var bad = function (html) { return '<p class="queue-failed">' + html + '</p>'; };
+    if (c.pending.length && (c.offline || !navigator.onLine)) notes.push('<p>No connection. Uploads continue when it returns.</p>');
+    if (c.paused) notes.push(bad('Paused for a few minutes after repeated errors: ' + escapeHtml(c.paused) + btn('retry', 'Try now')));
+    if (c.copyError) notes.push(bad('Temporary copies stopped: ' + escapeHtml(c.copyError) + '. Files upload straight from the card instead.' + btn('retry', 'Try copying again')));
+    if (c.onCard) notes.push('<p><strong>Keep the card in and this page open.</strong></p>');
+    if (c.locked.length) notes.push(bad(c.locked.length + ' file(s) are waiting in the folder "' + escapeHtml(c.folder) + '".' + btn('allow', 'Allow access')));
+    if (c.card.length) notes.push(bad(c.card.length + ' tagged but not uploaded. Choose the same card again to finish.'));
+    if (c.failed.length) notes.push(bad(c.failed.length + ' failed: ' + escapeHtml(c.failed[0].error) + btn('retry', 'Try again')));
+    if (c.failed.length || c.card.length) notes.push('<button type="button" class="btn-ghost btn-sm" data-act="discard">Discard these</button>');
+    if (c.leftover.length) notes.push('<p>' + c.leftover.length + ' uploaded, but the temporary copy is not deleted yet.' + (queue.folderReady() ? '' : btn('allow', 'Allow access')) + btn('forget', 'Ignore') + '</p>');
+    document.getElementById('upload-notes').innerHTML = notes.join('');
+
+    var files = c.pending.filter(function (i) { return i.hasFile; }), records = c.pending.length - files.length;
+    var shown = files.slice(0, MAX_ROWS), key = shown.map(function (i) { return i.id; }).join() + files.length;
+    if (key !== panelRows) {
+      panelRows = key;
+      document.getElementById('upload-list').innerHTML = shown.map(function (i) {
+        var name = escapeHtml(i.name || i.entry.fileName);
+        return '<li data-id="' + escapeHtml(i.id) + '"><span class="upload-name" title="' + name + '">' + name + '</span><span class="upload-pct">0%</span></li>';
+      }).join('') + (files.length > shown.length ? '<li class="upload-more">and ' + (files.length - shown.length) + ' more</li>' : '');
+    }
+    document.getElementById('upload-list').hidden = !files.length;
+    document.getElementById('upload-toggle').hidden = !files.length;
+    document.getElementById('upload-bar').hidden = !c.pending.length;
+    var title = files.length ? 'Uploading ' + (c.doneFiles + 1) + ' of ' + (c.doneFiles + files.length) + ' files' : records ? 'Saving ' + records + ' record(s)' : 'Uploads';
+    var open = !!(c.pending.length || notes.length);
+    clearInterval(panelTimer);
+    clearTimeout(hideTimer);
+    if (open) {
+      el.hidden = false;
+      setTitle(title);
+      showProgress();
+      if (c.pending.length) panelTimer = setInterval(showProgress, 500);
+    } else if (!el.hidden) {
+      setTitle('All uploads finished');
+      document.getElementById('upload-pct').textContent = '100%';
+      hideTimer = setTimeout(function () { el.hidden = true; document.body.classList.remove('has-uploads'); }, 4000);
+    }
+    if (open) document.body.classList.add('has-uploads');
+  }
+
+  // Set only when it changes, so screen readers do not repeat it.
+  function setTitle(text) {
+    var t = document.getElementById('upload-title');
+    if (t.textContent !== text) t.textContent = text;
+  }
+
+  function showProgress() {
+    var all = queue.overall(uploads.pending), bar = document.getElementById('upload-bar');
+    document.getElementById('upload-pct').textContent = uploads.pending.length ? all + '%' : '';
+    bar.firstElementChild.style.width = all + '%';
+    bar.setAttribute('aria-valuenow', all);
+    document.getElementById('upload-list').querySelectorAll('li[data-id]').forEach(function (li) { li.lastElementChild.textContent = queue.percent(li.dataset.id) + '%'; });
   }
 
   // ===== Init =====
@@ -149,8 +221,9 @@
     setDefaultDateTime();
     setupProjectHome();
     setupVideoReview();
+    setupUploads();
+    setupCopyChoice();
     setupGallery();
-    setupGalleryFilters();
     setupReportActions();
     setupRippleEffect();
     initColorTheme();
@@ -231,6 +304,7 @@
     if (view === 'reports') { if (state.dataFetched || !state.currentProject) renderReports(); else reload(renderReports); }
     if (view === 'cameras') { renderCameras(); if (!state.dataFetched) reload(renderCameras); }
     if (view === 'gallery') renderGalleryView();
+    if (view === 'observations') openObservations();
   }
 
   // ===== Project Picker =====
@@ -243,9 +317,8 @@
       try { localStorage.removeItem(PROJECT_KEY); } catch (e) {}
       clearProjectData();
       cleanupReviewBlobs();
-      fetchProjects()
-        .then(function () { showView('projects'); })
-        .catch(function (err) { toast('Failed to load projects: ' + err.message, 'error'); });
+      showView('projects');
+      loadProjects();
     });
 
     document.getElementById('create-project-btn').addEventListener('click', function () {
@@ -561,7 +634,7 @@
     baseDelay = baseDelay || 0.06;
     Array.from(elements).forEach(function (el, i) {
       el.classList.add('stagger-animate');
-      el.style.animationDelay = (i * baseDelay) + 's';
+      el.style.animationDelay = (Math.min(i, 12) * baseDelay) + 's';
     });
   }
 
@@ -641,13 +714,16 @@
     };
 
     var customFieldData = {};
-    document.querySelectorAll('[data-custom-field]').forEach(function (input) {
+    document.querySelectorAll('#custom-fields-container [data-custom-field]').forEach(function (input) {
       var fieldName = input.getAttribute('data-custom-field');
       customFieldData[fieldName] = input.value.trim();
     });
     if (Object.keys(customFieldData).length) data.customFields = customFieldData;
 
-    if (!data.date || !data.time || !data.species) {
+    var falseCls = SnapStats.falseType(data.species);
+    if (falseCls) Object.assign(data, { cls: falseCls, species: '', count: 0, behavior: '', feedingOn: '', notes: SnapStats.falseRemark(falseCls, data.notes) });
+
+    if (!data.date || !data.time || !(data.species || falseCls)) {
       toast('Please fill in date, time, and species', 'error');
       return;
     }
@@ -690,7 +766,7 @@
         document.getElementById('obs-media').value = '';
         document.getElementById('obs-notes').value = '';
         document.getElementById('media-preview').hidden = true;
-        document.querySelectorAll('[data-custom-field]').forEach(function (input) { input.value = ''; });
+        document.querySelectorAll('#custom-fields-container [data-custom-field]').forEach(function (input) { input.value = ''; });
         setDefaultDateTime();
         document.getElementById('obs-species').focus();
         if (!saved.queued) reload(function () {});
@@ -707,18 +783,19 @@
 
   // ===== Settings =====
   function setupSettings() {
-    document.getElementById('refresh-btn').addEventListener('click', function () {
-      state.dataFetched = false;
-      fetchData().then(function () {
-        renderReports();
-        toast('Data refreshed');
-      }).catch(function (err) {
-        toast('Failed to refresh: ' + err.message, 'error');
+    ['refresh-btn', 'observations-refresh-btn'].forEach(function (id) {
+      document.getElementById(id).addEventListener('click', function () {
+        state.dataFetched = false;
+        fetchData().then(function () { toast('Data refreshed'); }).catch(function (err) {
+          refreshView();
+          toast('Failed to refresh: ' + err.message, 'error');
+        });
       });
     });
 
     document.getElementById('export-csv-btn').addEventListener('click', exportCSV);
 
+    ['table-type', 'table-from', 'table-to'].forEach(function (id) { document.getElementById(id).addEventListener('change', function () { tablePage = 0; renderDataTable(); }); });
     document.getElementById('table-search').addEventListener('input', debounce(function (e) {
       tableSearchQuery = e.target.value.trim().toLowerCase();
       tablePage = 0;
@@ -729,6 +806,7 @@
   // ===== API =====
   function loadProjects() {
     return fetchProjects().catch(function (err) {
+      if (state.projects.length) { toast('The project list could not be refreshed: ' + err.message, 'error'); return; }
       var grid = document.getElementById('project-grid');
       grid.innerHTML = '<div class="empty-state"><p>' + escapeHtml(err.message) + '</p><button type="button" class="btn-secondary">Try again</button></div>';
       grid.querySelector('button').onclick = function () { loadProjects().then(queue.run); };
@@ -750,6 +828,11 @@
     state.dataFetched = false;
   }
 
+  function refreshView() {
+    if (state.currentView === 'reports') renderReports();
+    if (state.currentView === 'observations') renderDataTable();
+  }
+
   function reload(then) {
     fetchData().then(then).catch(function (err) { toast('Failed to load data: ' + err.message, 'error'); });
   }
@@ -758,7 +841,7 @@
     var project = state.currentProject;
     if (!project) return Promise.resolve();
     state.loading = true;
-    if (state.currentView === 'reports') renderReports();
+    refreshView();
     return api('read', { project: project }).then(function (r) {
       if (state.currentProject !== project) return;
       state.customFields = r.customFields;
@@ -772,7 +855,7 @@
       updateSpeciesDatalist();
       updateLocationDatalist();
       renderCustomFieldInputs();
-      if (state.currentView === 'reports') renderReports();
+      refreshView();
     }).finally(function () {
       if (state.currentProject === project) state.loading = false;
     });
@@ -797,7 +880,7 @@
       state.rawRows = state.rawRows.filter(function (r) { return r['Record ID'] !== obs.id; });
       rebuildRows();
       updateRecentEntries();
-      if (state.currentView === 'reports') renderReports();
+      refreshView();
       toast('Observation deleted', 'success');
     }).catch(function (err) { toast('Delete failed: ' + err.message, 'error'); });
   }
@@ -857,7 +940,7 @@
     });
     state.species.forEach(function (s) { speciesSet[s.common] = true; });
     var list = document.getElementById('species-list');
-    list.innerHTML = Object.keys(speciesSet).sort().map(function (s) {
+    list.innerHTML = Object.keys(speciesSet).sort().concat('Empty', 'Human').map(function (s) {
       return '<option value="' + escapeHtml(s) + '">';
     }).join('');
     var feedList = document.getElementById('feeding-list');
@@ -912,7 +995,7 @@
     loadingEl.hidden = true;
     loadingEl.style.display = 'none';
 
-    if (!animalRows().length) {
+    if (!state.observations.length) {
       emptyEl.hidden = false;
       contentEl.hidden = true;
       return;
@@ -923,8 +1006,6 @@
 
     renderKPIs();
     renderFeaturedMedia();
-    renderDataTable();
-    renderGallery();
     loadChartJs(function () {
       if (state.currentView !== 'reports' || !state.observations.length) return;
       renderSpeciesChart();
@@ -950,7 +1031,7 @@
 
     var uniqueSpecies = Object.keys(speciesSet).length;
     var surveyDays = Object.keys(dateSet).length;
-    var cameraDays = currentAnalysis().effort.cameraDays;
+    var cameraDays = currentAnalysis().effort.cameraDays, ft = currentAnalysis().falseTriggers;
 
     var dates = Object.keys(dateSet).sort();
     var dateRange = dates.length
@@ -962,7 +1043,8 @@
       kpiCard('Observations', totalObs, ''),
       kpiCard('Species', uniqueSpecies, ''),
       kpiCard('Individuals', totalIndiv, ''),
-      cameraDays ? kpiCard('Camera-days', cameraDays, dateRange) : kpiCard('Days with detections', surveyDays, dateRange)
+      cameraDays ? kpiCard('Camera-days', cameraDays, dateRange) : kpiCard('Days with detections', surveyDays, dateRange),
+      ft.total ? kpiCard('False triggers', ft.total, ft.empty + ' empty, ' + ft.human + ' human') : ''
     ].join('');
     staggerAnimate(grid.querySelectorAll('.kpi-card'));
   }
@@ -1071,14 +1153,96 @@
     });
   }
 
-  function renderActivityChart() {
-    var hourCounts = new Array(24).fill(0);
-    getFilteredObservations().forEach(function (o) {
-      if (o.time) {
-        var hour = parseInt(o.time.split(':')[0]);
-        if (!isNaN(hour) && hour >= 0 && hour < 24) hourCounts[hour]++;
-      }
+  // ----- Time span of the hourly chart -----
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  var hourQuery = { span: 'report', year: '', month: null, week: null, project: '', rows: [] };
+
+  function setupHourQuery() {
+    document.getElementById('hour-tabs').addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b) return;
+      hourQuery.span = b.dataset.span;
+      renderActivityChart();
     });
+    document.getElementById('hour-year').addEventListener('change', function () {
+      hourQuery.year = this.value;
+      hourQuery.week = null;
+      renderActivityChart();
+    });
+    document.getElementById('hour-slider').addEventListener('input', function () {
+      hourQuery[hourQuery.span] = +this.value;
+      drawHours();
+    });
+  }
+
+  // Weeks run Monday to Sunday, so the first and last can reach into the next year.
+  function firstMonday(year) {
+    var jan1 = SnapStats.dayNumber(year + '-01-01');
+    return jan1 - (new Date(jan1 * 86400000).getUTCDay() + 6) % 7;
+  }
+
+  function hourSpan() {
+    var q = hourQuery, y = q.year;
+    if (q.span === 'year') return { from: y + '-01-01', to: y + '-12-31', label: y };
+    if (q.span === 'month') {
+      var m = y + '-' + String(q.month + 1).padStart(2, '0');
+      return { from: m + '-01', to: m + '-' + daysInMonth(q.month + 1, +y), label: MONTHS[q.month] + ' ' + y };
+    }
+    var start = firstMonday(y) + q.week * 7, from = SnapStats.dayString(start), to = SnapStats.dayString(start + 6);
+    return { from: from, to: to, label: formatDate(from) + ' – ' + formatDate(to) };
+  }
+
+  function prepareHourQuery() {
+    var q = hourQuery, span = q.span;
+    if (q.project !== state.currentProject) { q.project = state.currentProject; q.year = ''; q.month = q.week = null; }
+    q.rows = SnapStats.collapseEvents(animalRows()).filter(function (o) { return o.date; });
+    var dates = q.rows.map(function (o) { return o.date; }).sort(), years = [];
+    dates.forEach(function (d) { if (years[0] !== d.slice(0, 4)) years.unshift(d.slice(0, 4)); });
+    if (!years.length) years = [today().slice(0, 4)];
+    if (years.indexOf(q.year) < 0) { q.year = years[0]; q.month = q.week = null; }
+
+    // Open on the latest month or week that has records.
+    var last = dates.filter(function (d) { return d.slice(0, 4) === q.year; }).pop() || q.year + '-01-01';
+    if (q.month === null) q.month = +last.slice(5, 7) - 1;
+    if (q.week === null) q.week = Math.floor((SnapStats.dayNumber(last) - firstMonday(q.year)) / 7);
+
+    document.querySelectorAll('#hour-tabs button').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.span === span);
+      b.setAttribute('aria-pressed', String(b.dataset.span === span));
+    });
+    var select = document.getElementById('hour-year'), slider = document.getElementById('hour-slider');
+    select.hidden = span === 'report' || years.length < 2;
+    select.innerHTML = years.map(function (y) { return '<option>' + y + '</option>'; }).join('');
+    select.value = q.year;
+    document.getElementById('hour-slider-wrap').hidden = span !== 'month' && span !== 'week';
+    document.getElementById('hour-months').hidden = span !== 'month';
+    slider.max = span === 'month' ? 11 : Math.floor((SnapStats.dayNumber(q.year + '-12-31') - firstMonday(q.year)) / 7);
+    slider.value = span === 'month' ? q.month : q.week;
+    slider.setAttribute('aria-label', span === 'month' ? 'Month' : 'Week');
+  }
+
+  function countHours() {
+    var span = hourQuery.span === 'report' ? null : hourSpan(), counts = new Array(24).fill(0), n = 0;
+    var rows = span ? hourQuery.rows.filter(function (o) { return o.date >= span.from && o.date <= span.to; }) : getFilteredObservations();
+    rows.forEach(function (o) {
+      var hour = parseInt(o.time, 10);
+      if (hour >= 0 && hour < 24) { counts[hour]++; n++; }
+    });
+    var label = span ? span.label : getReportPeriodLabel();
+    document.getElementById('hour-label').textContent = label + ': ' + (n ? n + ' observation' + (n === 1 ? '' : 's') : 'no observations');
+    document.getElementById('hour-slider').setAttribute('aria-valuetext', label);
+    return counts;
+  }
+
+  function drawHours() {
+    if (!charts.activity) return;
+    charts.activity.data.datasets[0].data = countHours();
+    charts.activity.update('none');
+  }
+
+  function renderActivityChart() {
+    prepareHourQuery();
+    var hourCounts = countHours();
 
     var labels = hourCounts.map(function (_, i) {
       return String(i).padStart(2, '0') + ':00';
@@ -1135,7 +1299,7 @@
             ticks: {
               color: c.textSecondary,
               font: { family: "'Inter', sans-serif", size: 11 },
-              stepSize: 1
+              precision: 0
             },
             beginAtZero: true,
             border: { display: false }
@@ -1351,72 +1515,6 @@
     sec.charts.forEach(function (c) { sectionCharts.push(new Chart(document.getElementById(c.id), SnapReport.withNight(c))); });
   }
 
-  function renderGallery() {
-    var section = document.getElementById('gallery-section');
-    var grid = document.getElementById('gallery-grid');
-    var speciesFilter = document.getElementById('gallery-species-filter');
-    var typeFilter = document.getElementById('gallery-type-filter');
-
-    var allWithMedia = getFilteredObservations().filter(function (o) {
-      return !!o.mediaLink;
-    }).slice().reverse();
-
-    if (!allWithMedia.length) {
-      section.hidden = true;
-      return;
-    }
-
-    // Populate species filter
-    var speciesSet = {};
-    allWithMedia.forEach(function (o) { if (o.species) speciesSet[o.species] = true; });
-    var speciesNames = Object.keys(speciesSet).sort();
-    var currentSpecies = speciesFilter ? speciesFilter.value : '';
-    if (speciesFilter) {
-      speciesFilter.innerHTML = '<option value="">All Species</option>' +
-        speciesNames.map(function (s) {
-          return '<option value="' + escapeHtml(s) + '"' + (s === currentSpecies ? ' selected' : '') + '>' + escapeHtml(s) + '</option>';
-        }).join('');
-    }
-
-    // Apply filters
-    var selectedSpecies = speciesFilter ? speciesFilter.value : '';
-    var selectedType = typeFilter ? typeFilter.value : '';
-
-    var filtered = allWithMedia.filter(function (o) {
-      if (selectedSpecies && o.species !== selectedSpecies) return false;
-      if (selectedType) {
-        var isVideo = isVideoObs(o);
-        if (selectedType === 'image' && isVideo) return false;
-        if (selectedType === 'video' && !isVideo) return false;
-      }
-      return true;
-    });
-
-    section.hidden = false;
-    if (!filtered.length) {
-      grid.innerHTML = '<p style="color:var(--text-secondary);padding:16px">No media matches the current filters.</p>';
-      return;
-    }
-
-    grid.innerHTML = filtered.map(function (obs) {
-      var isVideo = isVideoObs(obs);
-      return '<a class="gallery-item" href="' + escapeHtml(SnapReport.safeUrl(obs.mediaLink)) + '" target="_blank" rel="noopener">' +
-        '<div class="gallery-species-badge">' + escapeHtml(obs.species) + '</div>' +
-        (isVideo ? '<div class="gallery-video-badge">Video</div>' : '') +
-        thumbImg(obs.mediaLink, 'gallery-img', obs.species) +
-        '<div class="gallery-caption"><strong>' + escapeHtml(obs.species) + '</strong><span>' + escapeHtml(formatDate(obs.date)) + ' &middot; ' + obs.count + ' ind.</span></div>' +
-      '</a>';
-    }).join('');
-    watchThumbs(grid);
-  }
-
-  function setupGalleryFilters() {
-    var sf = document.getElementById('gallery-species-filter');
-    var tf = document.getElementById('gallery-type-filter');
-    if (sf) sf.addEventListener('change', renderGallery);
-    if (tf) tf.addEventListener('change', renderGallery);
-  }
-
   function renderFeaturedMedia() {
     var section = document.getElementById('featured-section');
     var grid = document.getElementById('featured-grid');
@@ -1454,6 +1552,8 @@
     watchThumbs(grid);
   }
 
+  function recordName(o) { return o.species || (SnapStats.isFalse(o) ? 'False trigger: ' + o.cls : 'Unidentified'); }
+
   function getObsText(obs) {
     var parts = [obs.date, obs.time, obs.species, obs.behavior, obs.feedingOn, obs.locationName, obs.notes];
     if (obs.latitude && obs.longitude) parts.push(obs.latitude + ', ' + obs.longitude);
@@ -1465,7 +1565,7 @@
     switch (col) {
       case 'Date': return obs.date || '';
       case 'Time': return obs.time || '';
-      case 'Species': return obs.species.toLowerCase();
+      case 'Species': return recordName(obs).toLowerCase();
       case 'Count': return obs.count;
       case 'Behavior': return (obs.behavior || '').toLowerCase();
       case 'Location': return (obs.locationName || obs.latitude || '').toLowerCase();
@@ -1476,12 +1576,26 @@
 
   function byId(id) { return state.observations.filter(function (o) { return o.id === id; })[0]; }
 
+  function openObservations() {
+    renderDataTable();
+    if (!state.dataFetched && state.currentProject) {
+      fetchData().catch(function (err) {
+        refreshView();
+        toast('Failed to load data: ' + err.message, 'error');
+      });
+    }
+  }
+
+  function tableDates() { return { from: document.getElementById('table-from').value, to: document.getElementById('table-to').value }; }
+  function rowsBetween(p) { return state.observations.filter(function (o) { return (!p.from || o.date >= p.from) && (!p.to || o.date <= p.to); }); }
+
   function renderDataTable() {
     var thead = document.getElementById('data-thead');
     var tbody = document.getElementById('data-tbody');
     var rowCountEl = document.getElementById('table-row-count');
 
-    var rows = getPeriodRows().filter(function (o) { return o.cls === 'animal' || o.cls === 'unidentified'; }).reverse();
+    var type = document.getElementById('table-type').value;
+    var rows = rowsBetween(tableDates()).filter(function (o) { return type === 'all' || SnapStats.isFalse(o) === (type === 'false'); }).reverse();
 
     if (tableSearchQuery) {
       rows = rows.filter(function (obs) { return getObsText(obs).indexOf(tableSearchQuery) > -1; });
@@ -1538,7 +1652,7 @@
 
     if (!totalFiltered) {
       tbody.innerHTML = '<tr><td colspan="' + colCount + '" class="table-empty">' +
-        (tableSearchQuery ? 'No matching observations' : 'No observations recorded') + '</td></tr>';
+        (state.loading ? 'Loading…' : !state.dataFetched ? 'The records could not be loaded. Press Refresh to try again.' : state.observations.length ? 'No matching observations' : 'No observations recorded') + '</td></tr>';
       return;
     }
 
@@ -1552,7 +1666,7 @@
       var row = '<tr>' +
         '<td>' + escapeHtml(formatDate(obs.date)) + '</td>' +
         '<td>' + escapeHtml(obs.time) + '</td>' +
-        '<td><div class="species-cell"><span class="species-dot"></span><strong>' + (escapeHtml(obs.species) || 'Unidentified') + '</strong></div></td>' +
+        '<td><div class="species-cell"><span class="species-dot"></span><strong>' + escapeHtml(recordName(obs)) + '</strong></div></td>' +
         '<td>' + obs.count + '</td>' +
         '<td>' + escapeHtml(behaviorCell) + '</td>' +
         '<td>' + escapeHtml(locCell) + '</td>' +
@@ -1570,7 +1684,7 @@
       btn.addEventListener('click', function () {
         var obs = byId(btn.dataset.id);
         if (!obs) return;
-        if (!confirm('Delete observation: ' + (obs.species || 'unidentified') + ' on ' + obs.date + '?')) return;
+        if (!confirm('Delete observation: ' + recordName(obs) + ' on ' + obs.date + '?')) return;
         deleteObservation(obs);
       });
     });
@@ -1584,7 +1698,7 @@
       paginationWrap = document.createElement('div');
       paginationWrap.id = 'table-pagination';
       paginationWrap.className = 'table-pagination';
-      var tableWrap = document.querySelector('#view-reports .table-wrap');
+      var tableWrap = document.querySelector('#view-observations .table-wrap');
       if (tableWrap) tableWrap.parentNode.insertBefore(paginationWrap, tableWrap.nextSibling);
     }
     if (totalPages > 1) {
@@ -1601,9 +1715,10 @@
   }
 
   function exportCSV() {
-    if (!state.observations.length) { toast('No data to export', 'error'); return; }
+    var chosen = rowsBetween(tableDates());
+    if (!chosen.length) { toast('No data to export', 'error'); return; }
     var head = ['Record ID', 'Event ID', 'Class', 'Date', 'Time', 'Time Source', 'Species', 'Species As Entered', 'Count', 'Behavior', 'Feeding On', 'Station', 'Latitude', 'Longitude', 'Deployment ID', 'File Name', 'Media Link', 'Notes'];
-    var rows = state.observations.map(function (o) {
+    var rows = chosen.map(function (o) {
       return [o.id, o.eventId, o.cls, o.date, o.time, o.timeSource, o.species, o.speciesRaw, o.count, o.behavior, o.feedingOn, o.station, o.latitude, o.longitude, o.deployment ? o.deployment.id : '', o.fileName, o.mediaLink, o.notes]
         .concat(state.customFields.map(function (f) { return o.custom[f]; }));
     });
@@ -1763,8 +1878,7 @@
 
   // One row per file, all classes.
   function getPeriodRows() {
-    var p = getPeriod();
-    return state.observations.filter(function (o) { return (!p.from || o.date >= p.from) && (!p.to || o.date <= p.to); });
+    return rowsBetween(getPeriod());
   }
 
   // One row per event, animals only.
@@ -1789,6 +1903,7 @@
   }
 
   function setupReportActions() {
+    setupHourQuery();
     var dlBtn = document.getElementById('download-report-btn');
     var emailBtn = document.getElementById('email-report-btn');
     if (dlBtn) dlBtn.addEventListener('click', generateHTMLReport);
@@ -1796,7 +1911,7 @@
     document.getElementById('export-history-btn').addEventListener('click', exportHistory);
     document.getElementById('export-camtrap-btn').addEventListener('click', exportCamtrapDp);
 
-    var tabs = document.querySelectorAll('.period-tab');
+    var tabs = document.querySelectorAll('#report-period-tabs .period-tab');
     tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
         tabs.forEach(function (t) { t.classList.remove('active'); });
@@ -1838,7 +1953,7 @@
 
   function generateHTMLReport() {
     var rows = getPeriodRows();
-    if (!getFilteredObservations().length) { toast('No data for the selected period', 'error'); return; }
+    if (!rows.length) { toast('No data for the selected period', 'error'); return; }
     var label = getReportPeriodLabel(), btn = document.getElementById('download-report-btn'), html0 = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = 'Preparing report…';
@@ -1855,14 +1970,14 @@
   }
 
   function exportHistory() {
-    var p = getPeriod();
-    var h = SnapStats.detectionHistory(getPeriodRows(), state.deployments, { from: p.from, to: p.to, today: today(), occasionDays: 7 });
+    var p = tableDates();
+    var h = SnapStats.detectionHistory(rowsBetween(p), state.deployments, { from: p.from, to: p.to, today: today(), occasionDays: 7 });
     if (!h) { toast('Add camera deployments first: a detection history needs to know when each camera was running', 'error'); return; }
     saveBlob(SnapExport.zip([{ name: 'detection_history_7day.csv', text: SnapExport.csv(h.history) }, { name: 'effort_days.csv', text: SnapExport.csv(h.effort) }]), fileBase() + '_detection_history.zip');
   }
 
   function exportCamtrapDp() {
-    var out = SnapExport.camtrapDp(getPeriodRows(), state.deployments, state.species, state.currentProject, -new Date().getTimezoneOffset());
+    var out = SnapExport.camtrapDp(rowsBetween(tableDates()), state.deployments, state.species, state.currentProject, -new Date().getTimezoneOffset());
     if (!out) { toast('Camtrap DP needs at least one deployment with coordinates, a start date and an end date', 'error'); return; }
     if (!confirm('This file contains exact camera coordinates. Do not publish it if it covers sensitive species.\n\n' + (out.left ? out.left + ' record(s) are left out because their camera has no coordinates, has no end date, or they have no time.\n\n' : '') + 'Continue?')) return;
     saveBlob(SnapExport.zip(out.files), fileBase() + '_camtrap-dp.zip');
@@ -2104,23 +2219,33 @@
   }
 
   // ===== Media Gallery =====
-  var galleryFilter = { species: '', date: '', sort: 'newest', search: '' };
+  var galleryFilter = { species: '', type: '', date: '', sort: 'newest', search: '' };
+  var GALLERY_PAGE = 120, galleryShown = GALLERY_PAGE;
 
   function setupGallery() {
     document.getElementById('gallery-filter-species').addEventListener('change', function (e) {
       galleryFilter.species = e.target.value;
+      galleryShown = GALLERY_PAGE;
+      renderMediaGrid();
+    });
+    document.getElementById('gallery-filter-type').addEventListener('change', function (e) {
+      galleryFilter.type = e.target.value;
+      galleryShown = GALLERY_PAGE;
       renderMediaGrid();
     });
     document.getElementById('gallery-filter-date').addEventListener('change', function (e) {
       galleryFilter.date = e.target.value;
+      galleryShown = GALLERY_PAGE;
       renderMediaGrid();
     });
     document.getElementById('gallery-sort').addEventListener('change', function (e) {
       galleryFilter.sort = e.target.value;
+      galleryShown = GALLERY_PAGE;
       renderMediaGrid();
     });
     document.getElementById('gallery-search').addEventListener('input', debounce(function (e) {
       galleryFilter.search = e.target.value.trim().toLowerCase();
+      galleryShown = GALLERY_PAGE;
       renderMediaGrid();
     }, 200));
   }
@@ -2173,6 +2298,7 @@
     var mediaObs = state.observations.filter(function (o) {
       if (!o.mediaLink) return false;
       if (galleryFilter.species && o.species !== galleryFilter.species) return false;
+      if (galleryFilter.type && isVideoObs(o) !== (galleryFilter.type === 'video')) return false;
       if (galleryFilter.date && o.date !== galleryFilter.date) return false;
       if (galleryFilter.search) {
         var text = (o.species + ' ' + o.notes + ' ' + o.locationName + ' ' + o.behavior).toLowerCase();
@@ -2197,7 +2323,7 @@
       return;
     }
 
-    var html = mediaObs.map(function (o, i) {
+    var html = mediaObs.slice(0, galleryShown).map(function (o, i) {
       var isVideo = isVideoObs(o);
 
       return '<div class="media-tile" data-gallery-index="' + i + '">' +
@@ -2211,11 +2337,13 @@
       '</div>';
     }).join('');
 
+    if (mediaObs.length > galleryShown) html += '<button type="button" class="btn-secondary gallery-more">Show more (' + (mediaObs.length - galleryShown) + ' left)</button>';
     grid.innerHTML = html;
     watchThumbs(grid);
-    staggerAnimate(grid.querySelectorAll('.media-tile'), 0.04);
+    if (galleryShown === GALLERY_PAGE) staggerAnimate(grid.querySelectorAll('.media-tile'), 0.04);
 
     grid.onclick = function (e) {
+      if (e.target.closest('.gallery-more')) { galleryShown += GALLERY_PAGE; renderMediaGrid(); return; }
       var tile = e.target.closest('.media-tile');
       if (!tile) return;
       var idx = parseInt(tile.getAttribute('data-gallery-index'));
@@ -2226,6 +2354,7 @@
   function openLightbox(items, index) {
     var overlay = document.createElement('div');
     overlay.className = 'lightbox-overlay';
+    function close() { overlay.remove(); document.removeEventListener('keydown', keyHandler); }
 
     function render(i) {
       var o = items[i];
@@ -2239,7 +2368,7 @@
         '<div class="lightbox-info"><strong>' + escapeHtml(o.species) + '</strong><br><span>' + escapeHtml(formatDate(o.date)) + ' ' + escapeHtml(o.time) + ' &middot; ' + o.count + ' individual' + (o.count !== 1 ? 's' : '') + (o.behavior ? ' &middot; ' + escapeHtml(o.behavior) : '') + '</span><br><a href="' + escapeHtml(SnapReport.safeUrl(o.mediaLink)) + '" target="_blank" rel="noopener">Open the full file in Drive</a></div>';
       watchThumbs(overlay);
 
-      overlay.querySelector('.lightbox-close').onclick = function () { overlay.remove(); };
+      overlay.querySelector('.lightbox-close').onclick = close;
       var prev = overlay.querySelector('.lightbox-nav--prev');
       var next = overlay.querySelector('.lightbox-nav--next');
       if (prev) prev.onclick = function () { index = i - 1; render(index); };
@@ -2250,11 +2379,11 @@
     document.body.appendChild(overlay);
 
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) overlay.remove();
+      if (e.target === overlay) close();
     });
 
     var keyHandler = function (e) {
-      if (e.key === 'Escape') { overlay.remove(); document.removeEventListener('keydown', keyHandler); }
+      if (e.key === 'Escape') close();
       if (e.key === 'ArrowLeft' && index > 0) { index--; render(index); }
       if (e.key === 'ArrowRight' && index < items.length - 1) { index++; render(index); }
     };
@@ -2460,7 +2589,14 @@
     $('review-done-btn').addEventListener('click', function () { showReviewStep('pick'); showView('reports'); });
     $('review-again-btn').addEventListener('click', function () { showReviewStep('pick'); });
     document.addEventListener('keydown', reviewKeys);
-    window.addEventListener('beforeunload', function (e) { if (queueCounts.reading || (review && review.started && remainingEvents().length)) e.preventDefault(); });
+    window.addEventListener('beforeunload', function (e) { if (uploads.onCard || (review && review.started && remainingEvents().length)) e.preventDefault(); });
+  }
+
+  function togglePlay() {
+    var video = $('review-video');
+    if (mjpegState.frames.length) toggleMJPEGPlay();
+    else if (!video.hidden && !video.paused) video.pause();
+    else if (!video.hidden) video.play().catch(function () {});
   }
 
   function reviewKeys(e) {
@@ -2476,7 +2612,53 @@
       enter: function () { saveEvent('animal'); }, e: function () { saveEvent('empty'); }, h: function () { saveEvent('human'); }, u: function () { saveEvent('unidentified'); },
       s: repeatLast, arrowleft: function () { showEvent(review.index - 1); }, arrowright: function () { showEvent(review.index + 1); }, t: function () { $('review-species').focus(); }
     }[k] || (/^[1-9]$/.test(k) && quick[+k - 1] ? function () { $('review-species').value = quick[+k - 1].dataset.species; } : null);
-    if (run) { e.preventDefault(); run(); }
+    if (k === ' ' || k === 'k') run = togglePlay;
+    if (!run) return;
+    e.preventDefault();
+    // Firefox would still click a focused button when Space is released.
+    if (tag === 'BUTTON') e.target.blur();
+    run();
+  }
+
+  // ----- Temporary copies on this computer -----
+  var COPY_KEY = 'snapwild_copy';
+
+  function setupCopyChoice() {
+    var saved = '';
+    try { saved = localStorage.getItem(COPY_KEY) || ''; } catch (e) {}
+    if (!window.showDirectoryPicker) {
+      $('copy-choice').hidden = true;
+      $('copy-unsupported').hidden = false;
+      return;
+    }
+    if (saved) $('copy-' + saved).checked = true;
+    ['copy-yes', 'copy-no'].forEach(function (id) { $(id).addEventListener('change', function () {
+      try { localStorage.setItem(COPY_KEY, $('copy-yes').checked ? 'yes' : 'no'); } catch (e) {}
+      showCopyFolder();
+    }); });
+    $('copy-folder-btn').addEventListener('click', function () { pickFolder().catch(function (e) { toast(e.message, 'error'); }); });
+    queue.restoreFolder().then(showCopyFolder);
+  }
+
+  function showCopyFolder() {
+    var name = queue.folderName();
+    $('copy-folder').hidden = !$('copy-yes').checked;
+    $('copy-folder-name').textContent = name ? 'Folder: ' + name : 'No folder chosen yet.';
+    $('copy-folder-btn').textContent = name ? 'Change folder' : 'Choose folder';
+  }
+
+  function pickFolder() {
+    return window.showDirectoryPicker({ id: 'snapwild', mode: 'readwrite' }).then(queue.setFolder, function (e) {
+      throw e.name === 'AbortError' ? new Error('No folder was chosen') : e;
+    }).then(showCopyFolder);
+  }
+
+  // Resolves to true when files should be copied first. Runs from the Start click, which the browser requires.
+  function readyToCopy() {
+    if (!window.showDirectoryPicker || $('copy-no').checked) return Promise.resolve(false);
+    if (!$('copy-yes').checked) return Promise.reject(new Error('Choose whether to save files temporarily on this computer'));
+    if (queue.folderReady()) return Promise.resolve(true);
+    return (queue.folderName() ? queue.allowFolder() : pickFolder()).then(function () { showCopyFolder(); return true; });
   }
 
   // ----- Card set-up -----
@@ -2498,7 +2680,7 @@
       var have = {}, twice = 0;
       state.observations.forEach(function (o) { if (o.fileKey) have[o.fileKey] = true; });
       r[1].forEach(function (q) { if (q.project === state.currentProject) have[q.entry.fileKey] = true; });
-      queue.attach(state.currentProject, r[2].items).then(function (n) { if (n) toast('Found ' + n + ' file(s) still waiting. Uploading them now.', 'success'); });
+      queue.attach(state.currentProject, r[2].items).then(function (n) { if (n) toast('Found ' + n + ' file(s) still waiting. Uploading them now.', 'success'); }).catch(function (err) { toast(err.message, 'error'); });
       review.items = r[2].items.filter(function (it) {
         if (have[it.key]) { twice++; return false; }
         return (have[it.key] = true);
@@ -2563,7 +2745,17 @@
   function startReview() {
     var d = chosenDeployment(), other = $('review-location').value.trim();
     if (!d && !other) { toast('Enter a location', 'error'); return; }
+    var mine = review;
+    $('review-start').disabled = true;
+    readyToCopy().then(function (copy) { if (review === mine && !mine.started) beginReview(d, other, copy); }).catch(function (err) {
+      $('review-start').disabled = false;
+      toast(err.message, 'error');
+    });
+  }
+
+  function beginReview(d, other, copy) {
     describeCard();
+    review.copy = copy;
     review.deployment = d;
     review.location = d ? d.station : other;
     review.order = $('review-date-order').value;
@@ -2705,7 +2897,7 @@
   var MIME = { avi: 'video/x-msvideo', mp4: 'video/mp4', mov: 'video/quicktime', mkv: 'video/x-matroska', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
 
   function buildEntry(it, ev, cls, tag) {
-    var id = crypto.randomUUID(), gps = lookupLocationGps(review.location), d = review.deployment;
+    var id = crypto.randomUUID(), d = review.deployment, gps = !d ? lookupLocationGps(review.location) : d.latitude !== '' ? { lat: d.latitude, lng: d.longitude } : null;
     var ext = (it.file.name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
     return {
       recordId: id, eventId: ev.id, deploymentId: d ? d.id : '', cls: cls, fileKey: it.key, timeSource: it.source,
@@ -2713,7 +2905,7 @@
       date: it.date, time: it.time, species: cls === 'animal' ? tag.species : '', count: cls === 'animal' ? tag.count : 0,
       behavior: cls === 'animal' ? tag.behavior : '', feedingOn: cls === 'animal' ? tag.feedingOn : '',
       latitude: gps ? String(gps.lat) : '', longitude: gps ? String(gps.lng) : '', locationName: review.location,
-      notes: tag.notes, featured: tag.featured, customFields: tag.customFields
+      notes: cls === 'empty' || cls === 'human' ? SnapStats.falseRemark(cls, tag.notes) : tag.notes, featured: tag.featured, customFields: tag.customFields
     };
   }
 
@@ -2738,13 +2930,14 @@
     return queue.add(items.map(function (it) {
       var ext = (it.file.name.match(/([a-z0-9]+)$/i) || [''])[0].toLowerCase();
       return { project: state.currentProject, entry: buildEntry(it, ev, cls, tag), file: keepFile ? it.file : null, mime: it.file.type || MIME[ext] || '' };
-    }));
+    }), review.copy);
   }
 
   function saveEvent(cls, givenTag) {
     if (!review || review.saving) return;
     var mine = review, ev = review.events[review.index], tag = givenTag || readTag();
     if (ev.done) return;
+    if (cls === 'animal') cls = SnapStats.falseType(tag.species) || cls;
     if (cls === 'animal' && !tag.species) { toast('Enter a species, or press E for empty', 'error'); $('review-species').focus(); return; }
     var items = $('review-one-file').checked ? [review.item] : ev.items;
     items = items.filter(function (it) { return !it.saved; });
@@ -2822,10 +3015,10 @@
     if (left && !confirm(left + ' file(s) are not tagged yet. Stop here? You can choose the same card again later and only these will appear.')) return;
     var c = review.counts, done = c.animal + c.empty + c.human + c.unidentified, a = review.ai, sec = (Date.now() - review.startedAt) / 1000;
     cleanupReviewBlobs();
-    $('review-summary-text').innerHTML = done + ' file(s) tagged: ' + c.animal + ' with animals, ' + c.empty + ' empty, ' + c.human + ' with people, ' + c.unidentified + ' unidentified.' + (left ? ' ' + left + ' left for later.' : '') +
+    $('review-summary-text').innerHTML = done + ' file(s) tagged: ' + c.animal + ' with animals, ' + c.unidentified + ' unidentified, ' + (c.empty + c.human) + ' false triggers (' + c.empty + ' empty, ' + c.human + ' human).' + (left ? ' ' + left + ' left for later.' : '') +
       (done ? '<br>Average ' + (sec / done).toFixed(1) + ' seconds per file.' : '') +
       (a.files ? '<br>AI check on ' + a.files + ' files: agreed on ' + a.agreed + ', called ' + a.missedAnimals + ' empty that were not, and flagged ' + a.falseAlarms + ' that were empty.' : '') +
-      (queueCounts.pending ? '<br><strong>Keep the card in and this page open</strong> until uploads finish. If they are interrupted, choose the same card again to continue.' : '');
+      (uploads.pending.length ? '<br>' + (review.copy ? 'You can take the card out once the upload panel stops asking you to keep it in.' : '<strong>Keep the card in and this page open</strong> until uploads finish. If they are interrupted, choose the same card again to continue.') : '');
     review = null;
     showReviewStep('summary');
   }
@@ -2911,12 +3104,12 @@
     var modal = field('edit-modal');
     field('edit-date').value = o.date;
     field('edit-time').value = o.time.slice(0, 5);
-    field('edit-species').value = o.speciesRaw;
+    field('edit-species').value = SnapStats.isFalse(o) ? (o.cls === 'human' ? 'Human' : 'Empty') : o.speciesRaw;
     field('edit-count').value = o.count || 1;
     field('edit-behavior').innerHTML = field('obs-behavior').innerHTML;
     field('edit-behavior').value = o.behavior;
     field('edit-location').value = o.locationName;
-    field('edit-notes').value = o.notes;
+    field('edit-notes').value = SnapStats.isFalse(o) ? SnapStats.plainNotes(o.notes) : o.notes;
     var mates = o.eventId ? state.observations.filter(function (x) { return x.eventId === o.eventId; }).length : 1;
     field('edit-event-row').hidden = mates < 2;
     field('edit-event').checked = true;
@@ -2927,14 +3120,16 @@
       e.preventDefault();
       var c = { species: field('edit-species').value.trim(), count: field('edit-count').value, behavior: field('edit-behavior').value, notes: field('edit-notes').value.trim() };
       if (!c.species) { toast('Species is required', 'error'); return; }
-      if (o.cls !== 'animal') c.cls = 'animal';
+      var falseCls = SnapStats.falseType(c.species);
+      if (falseCls) c = { cls: falseCls, notes: SnapStats.falseRemark(falseCls, c.notes) };
+      else if (o.cls !== 'animal') c.cls = 'animal';
       if (field('edit-location').value.trim() !== o.locationName) c.locationName = field('edit-location').value.trim();
       if (field('edit-date').value !== o.date || field('edit-time').value !== o.time.slice(0, 5)) { c.date = field('edit-date').value; c.time = field('edit-time').value; c.timeSource = 'entered by hand'; }
       api('editEntry', { project: state.currentProject, recordId: o.id, wholeEvent: mates > 1 && field('edit-event').checked, changes: c }).then(function () {
         modal.hidden = true;
         state.dataFetched = false;
         return fetchData();
-      }).then(function () { renderReports(); toast('Record updated', 'success'); }).catch(function (err) { toast('Not saved: ' + err.message, 'error'); });
+      }).then(function () { toast('Record updated', 'success'); }).catch(function (err) { toast('Not saved: ' + err.message, 'error'); });
     };
   }
 

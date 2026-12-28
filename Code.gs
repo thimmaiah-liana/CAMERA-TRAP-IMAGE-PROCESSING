@@ -303,17 +303,20 @@ function addEntries_(project, entries) {
   entries.forEach(checkEntry_);
   return locked_(function () {
     var sheet = projectSheet_(project), headers = ensureColumns_(sheet);
-    var idCol = headers.indexOf('Record ID') + 1, last = sheet.getLastRow(), have = {};
-    if (last > 1) sheet.getRange(2, idCol, last - 1, 1).getValues().forEach(function (r) { have[r[0]] = true; });
-    var rows = [];
+    var last = sheet.getLastRow(), have = known_(sheet, headers), rows = [], duplicates = 0;
     entries.forEach(function (e) {
-      if (!have[e.recordId]) { rows.push(entryRow_(headers, e)); have[e.recordId] = true; }
+      if (have.ids[e.recordId]) return;
+      have.ids[e.recordId] = true;
+      // Two people can import the same card at the same time.
+      if (e.fileKey && have.files[e.fileKey]) { duplicates++; return; }
+      have.files[e.fileKey] = true;
+      rows.push(entryRow_(headers, e));
     });
     if (rows.length) {
       if (sheet.getMaxRows() < last + rows.length) sheet.insertRowsAfter(sheet.getMaxRows(), last + rows.length - sheet.getMaxRows());
       sheet.getRange(last + 1, 1, rows.length, headers.length).setValues(rows);
     }
-    return { saved: entries.map(function (e) { return e.recordId; }) };
+    return { saved: entries.map(function (e) { return e.recordId; }), duplicates: duplicates };
   });
 }
 
@@ -346,11 +349,19 @@ function editEntry_(d) {
     if (d.wholeEvent && event) {
       rows_(sheet, headers.length).forEach(function (r, i) { if (r[eventCol] === event && i + 2 !== row) rows.push(i + 2); });
     }
+    var isFalse = e.cls === 'empty' || e.cls === 'human';
+    if (isFalse) e = Object.assign({}, e, { species: '', count: 0, behavior: '' });
     ['date', 'time', 'timeSource', 'species', 'count', 'behavior', 'locationName', 'notes', 'cls'].forEach(function (k, i) {
       if (e[k] === undefined) return;
       var h = k === 'count' ? 'Count' : Object.keys(ENTRY_KEYS).filter(function (x) { return ENTRY_KEYS[x] === k; })[0];
-      var value = k === 'count' ? Math.max(1, parseInt(e[k], 10) || 1) : cell_(e[k]);
-      (i < 3 ? [row] : rows).forEach(function (n) { sheet.getRange(n, headers.indexOf(h) + 1).setValue(value); });
+      var value = k === 'count' ? (isFalse ? 0 : Math.max(1, parseInt(e[k], 10) || 1)) : cell_(e[k]);
+      (i < 3 ? [row] : rows).forEach(function (n) {
+        // A record moved to another place must not keep the old camera or its coordinates.
+        if (k === 'locationName' && String(sheet.getRange(n, headers.indexOf(h) + 1).getValue()) !== String(e[k]).trim()) {
+          ['Deployment ID', 'Latitude', 'Longitude'].forEach(function (x) { sheet.getRange(n, headers.indexOf(x) + 1).setValue(''); });
+        }
+        sheet.getRange(n, headers.indexOf(h) + 1).setValue(value);
+      });
     });
   });
 }
@@ -374,16 +385,28 @@ function mediaFolder_(project, e, mime) {
 
 function mime_(m) { return /^(image|video)\/[\w.+-]+$/.test(m || '') ? m : 'application/octet-stream'; }
 
-function recordExists_(project, id) {
-  var sheet = projectSheet_(project), headers = headers_(sheet);
-  if (headers.indexOf('Record ID') < 0) return false;
-  try { findRow_(sheet, headers, id); return true; } catch (e) { return false; }
+function known_(sheet, headers) {
+  var last = sheet.getLastRow(), out = { ids: {}, files: {} };
+  if (last < 2) return out;
+  [['Record ID', out.ids], ['File Key', out.files]].forEach(function (c) {
+    var i = headers.indexOf(c[0]);
+    if (i >= 0) sheet.getRange(2, i + 1, last - 1, 1).getValues().forEach(function (r) { if (r[0]) c[1][r[0]] = true; });
+  });
+  return out;
+}
+
+// Returns an answer when nothing needs uploading, because the record or the same file is already stored.
+function already_(project, e) {
+  var sheet = projectSheet_(project), have = known_(sheet, headers_(sheet));
+  if (have.ids[e.recordId]) return { saved: [e.recordId], duplicates: 0 };
+  return e.fileKey && have.files[e.fileKey] ? { saved: [e.recordId], duplicates: 1 } : null;
 }
 
 function uploadSmall_(d) {
   var e = d.entry;
   checkEntry_(e);
-  if (recordExists_(d.project, e.recordId)) return { saved: [e.recordId] };
+  var done = already_(d.project, e);
+  if (done) return done;
   var mime = mime_(d.mimeType), folder = mediaFolder_(d.project, e, mime);
   // The name contains the record ID, so a retry finds the file from the first attempt.
   var existing = folder.getFilesByName(e.fileName);
@@ -409,7 +432,7 @@ function drivePut_(up, headers, bytes) {
     var h = res.getHeaders(), m = String(h.Range || h.range || '').match(/-(\d+)$/);
     return { offset: m ? +m[1] + 1 : 0 };
   }
-  return { gone: code === 404 || code === 410, error: 'Drive refused the upload (' + code + ')' };
+  return { gone: code === 404 || code === 410, error: 'Drive refused the upload: ' + driveReason_(res) };
 }
 
 // The Drive upload address stays on the server; the app only ever sees how many bytes have arrived.
@@ -417,7 +440,8 @@ function startUpload_(d) {
   var e = d.entry;
   checkEntry_(e);
   need_(d.size > 0, 'File is empty');
-  if (recordExists_(d.project, e.recordId)) return { saved: true };
+  var done = already_(d.project, e);
+  if (done) return done;
   purgeUploads_();
   var up = upload_(e.recordId);
   if (up && up.fileId) return { complete: true };
@@ -453,7 +477,8 @@ function uploadChunk_(d) {
 function finishUpload_(d) {
   var e = d.entry;
   checkEntry_(e);
-  if (recordExists_(d.project, e.recordId)) { upload_(e.recordId, null); return { saved: [e.recordId] }; }
+  var done = already_(d.project, e);
+  if (done) { upload_(e.recordId, null); return done; }
   var up = upload_(e.recordId);
   need_(up && up.fileId, 'The file has not finished uploading');
   e.mediaLink = DriveApp.getFileById(up.fileId).getUrl();

@@ -17,7 +17,7 @@ The new website and the new backend only work with each other. Do steps 1 to 7 i
 
 ## Check it works
 
-8. Import a small test card with one photo and one video larger than 8 MB. Confirm both open from the Gallery, then delete the two test records in Reports and their files in Drive.
+8. Import a small test card with one photo and one video larger than 8 MB. Confirm both open from the Gallery, then delete the two test records in Observations and their files in Drive.
 9. Send yourself a report from **Reports > Email Report**.
 
 If something is wrong, choose the previous version in **Manage deployments** and revert the website commit. Records are not lost; the new version only adds columns and sheets.
@@ -36,6 +36,16 @@ If something is wrong, choose the previous version in **Manage deployments** and
 - Reports go out within the hour chosen under **Reports > Email Report**. If Google is unavailable, SnapWild keeps trying and can still send up to 3 days late, for the original period.
 - **Recent emails** in the same window shows what was sent, skipped or failed. Google also emails the script's owner when a scheduled run fails.
 - SnapWild can tell when Google rejects an address, but not when an accepted email bounces later. Bounce messages go to the Trust's inbox.
+
+## Uploads
+
+- Before tagging a card, SnapWild asks whether to save files temporarily on the computer. **Yes** copies them to a `SnapWild temporary files` folder inside the folder you choose, and deletes each copy once it has uploaded. This needs Chrome or Edge on a computer. **No** uploads straight from the card, which must stay in until uploads finish.
+- If the page is closed early, open SnapWild again and press **Allow access** if asked, or choose the same card again.
+- If uploads fail with a permission error, run `allowAccess` in Apps Script and tick every box.
+
+## False triggers
+
+Files tagged **empty** or **human** are saved as false triggers, with that remark in the Notes column. They are left out of all animal figures and have their own section in Reports. To change a record either way, edit it in Observations and type an animal, `Empty` or `Human` as the species.
 
 ## Changing the code later
 

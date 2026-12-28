@@ -53,23 +53,27 @@
 
             </div>
             <nav class="main-nav" id="main-nav" role="navigation" aria-label="Main navigation">
-                <button class="nav-btn" data-view="entry" type="button">
+                <button class="nav-btn" data-view="entry" type="button" title="Entry" aria-label="Entry">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                     <span>Entry</span>
                 </button>
-                <button class="nav-btn" data-view="review" type="button">
+                <button class="nav-btn" data-view="review" type="button" title="Review" aria-label="Review">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
                     <span>Review</span>
                 </button>
-                <button class="nav-btn" data-view="cameras" type="button">
+                <button class="nav-btn" data-view="cameras" type="button" title="Cameras" aria-label="Cameras">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                     <span>Cameras</span>
                 </button>
-                <button class="nav-btn" data-view="gallery" type="button">
+                <button class="nav-btn" data-view="gallery" type="button" title="Gallery" aria-label="Gallery">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                     <span>Gallery</span>
                 </button>
-                <button class="nav-btn" data-view="reports" type="button">
+                <button class="nav-btn" data-view="observations" type="button" title="Observations" aria-label="Observations">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                    <span>Observations</span>
+                </button>
+                <button class="nav-btn" data-view="reports" type="button" title="Reports" aria-label="Reports">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
                     <span>Reports</span>
                 </button>
@@ -218,6 +222,8 @@
                                         <option value="Running">Running</option>
                                         <option value="Drinking">Drinking</option>
                                         <option value="Grooming">Grooming</option>
+                                        <option value="Preening">Preening</option>
+                                        <option value="Courtship">Courtship</option>
                                         <option value="Mating">Mating</option>
                                         <option value="Fighting">Fighting</option>
                                         <option value="Nesting">Nesting</option>
@@ -411,6 +417,16 @@
                             <p class="fields-hint">Run MegaDetector on the card with a desktop tool such as AddaxAI, then choose its JSON results file here. You still confirm every species.</p>
                             <input type="file" id="review-ai-input" accept=".json,application/json" aria-label="MegaDetector results file">
                         </details>
+                        <fieldset class="copy-choice" id="copy-choice">
+                            <legend>Save files temporarily on this computer until they upload?</legend>
+                            <label><input type="radio" name="copy" id="copy-yes"> <span><strong>Yes</strong>, copy them to a folder first. You can take the card out once copying ends, and each copy is deleted after it uploads.</span></label>
+                            <div id="copy-folder" class="copy-folder" hidden>
+                                <span id="copy-folder-name"></span>
+                                <button type="button" class="btn-secondary btn-sm" id="copy-folder-btn">Choose folder</button>
+                            </div>
+                            <label><input type="radio" name="copy" id="copy-no"> <span><strong>No</strong>, upload straight from the card. Uses no disk space, but keep the card in until uploads finish.</span></label>
+                        </fieldset>
+                        <p id="copy-unsupported" class="fields-hint" hidden>Files upload straight from the card, so keep it in until uploads finish. Saving temporary copies needs Chrome or Edge on a computer.</p>
                         <div class="review-actions">
                             <button type="button" class="btn-secondary" id="review-cancel">Cancel</button>
                             <button type="button" class="btn-primary" id="review-start" style="flex:1" disabled>Start tagging</button>
@@ -440,13 +456,13 @@
                                 <button type="button" class="btn-secondary btn-sm" id="review-next-btn">Skip for now</button>
                                 <button type="button" class="btn-secondary btn-sm" id="review-finish-btn">Finish</button>
                             </div>
-                            <p class="review-keys"><kbd>Enter</kbd> save &nbsp;<kbd>E</kbd> empty &nbsp;<kbd>H</kbd> human &nbsp;<kbd>U</kbd> unidentified &nbsp;<kbd>S</kbd> same as last &nbsp;<kbd>T</kbd> type species &nbsp;<kbd>1</kbd>–<kbd>9</kbd> recent species &nbsp;<kbd>←</kbd> <kbd>→</kbd> move</p>
+                            <p class="review-keys"><kbd>Enter</kbd> save &nbsp;<kbd>Space</kbd> or <kbd>K</kbd> play/pause &nbsp;<kbd>E</kbd> false trigger: empty &nbsp;<kbd>H</kbd> false trigger: human &nbsp;<kbd>U</kbd> unidentified &nbsp;<kbd>S</kbd> same as last &nbsp;<kbd>T</kbd> type species &nbsp;<kbd>1</kbd>–<kbd>9</kbd> recent species &nbsp;<kbd>←</kbd> <kbd>→</kbd> move</p>
                         </div>
                         <div class="review-form">
-                            <p id="review-done-note" class="review-done-note" hidden>Already saved. Correct it in Reports.</p>
+                            <p id="review-done-note" class="review-done-note" hidden>Already saved. Correct it in Observations.</p>
                             <div class="review-class-btns">
-                                <button type="button" class="btn-secondary" id="review-empty-btn">Empty</button>
-                                <button type="button" class="btn-secondary" id="review-human-btn">Human</button>
+                                <button type="button" class="btn-secondary" id="review-empty-btn">False trigger: empty</button>
+                                <button type="button" class="btn-secondary" id="review-human-btn">False trigger: human</button>
                                 <button type="button" class="btn-secondary" id="review-unknown-btn">Unidentified</button>
                                 <button type="button" class="btn-secondary" id="review-same-btn">Same as last</button>
                             </div>
@@ -476,6 +492,8 @@
                                                 <option value="Running">Running</option>
                                                 <option value="Drinking">Drinking</option>
                                                 <option value="Grooming">Grooming</option>
+                                                <option value="Preening">Preening</option>
+                                                <option value="Courtship">Courtship</option>
                                                 <option value="Mating">Mating</option>
                                                 <option value="Fighting">Fighting</option>
                                                 <option value="Nesting">Nesting</option>
@@ -586,6 +604,11 @@
                     <select id="gallery-filter-species">
                         <option value="">All Species</option>
                     </select>
+                    <select id="gallery-filter-type" aria-label="Images or videos">
+                        <option value="">Images &amp; Videos</option>
+                        <option value="image">Images only</option>
+                        <option value="video">Videos only</option>
+                    </select>
                     <select id="gallery-filter-date">
                         <option value="">All Dates</option>
                     </select>
@@ -608,6 +631,43 @@
                     </svg>
                     <h3>No media yet</h3>
                     <p>Observations with image or video links will appear here. Add media links in entries or upload images/videos from the Review tab.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ======= OBSERVATIONS VIEW ======= -->
+        <section id="view-observations" class="view">
+            <div class="view-container">
+                <div class="view-header">
+                    <div>
+                        <h2>All Observations</h2>
+                        <p>Search, correct and export records. Exports include every type of record between the dates chosen.</p>
+                    </div>
+                    <div class="export-btns">
+                            <button type="button" class="btn-secondary btn-sm" id="observations-refresh-btn">Refresh</button>
+                            <button type="button" class="btn-secondary btn-sm" id="export-csv-btn">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                Export CSV
+                            </button>
+                            <button type="button" class="btn-secondary btn-sm" id="export-history-btn" title="For occupancy models in R">Detection history</button>
+                            <button type="button" class="btn-secondary btn-sm" id="export-camtrap-btn" title="Standard exchange format for camera trap data">Camtrap DP</button></div>
+                </div>
+                <div class="table-toolbar">
+                    <input type="text" id="table-search" class="table-search" placeholder="Search observations...">
+                    <select id="table-type" aria-label="Records to show">
+                        <option value="">Animals and unidentified</option>
+                        <option value="false">False triggers</option>
+                        <option value="all">All records</option>
+                    </select>
+                    <label>From <input type="date" id="table-from"></label>
+                    <label>To <input type="date" id="table-to"></label>
+                    <span class="table-row-count" id="table-row-count"></span>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table" id="data-table">
+                        <thead id="data-thead"></thead>
+                        <tbody id="data-tbody"></tbody>
+                    </table>
                 </div>
             </div>
         </section>
@@ -692,6 +752,20 @@
                         </div>
                         <div class="chart-card">
                             <h3 class="chart-title">Activity Pattern <span class="chart-subtitle">by hour of day</span></h3>
+                            <div class="hour-query">
+                                <div class="report-period-tabs" id="hour-tabs" role="group" aria-label="Time span for this chart">
+                                    <button type="button" class="period-tab active" data-span="report" aria-pressed="true">Report period</button>
+                                    <button type="button" class="period-tab" data-span="week" aria-pressed="false">Week</button>
+                                    <button type="button" class="period-tab" data-span="month" aria-pressed="false">Month</button>
+                                    <button type="button" class="period-tab" data-span="year" aria-pressed="false">Year</button>
+                                </div>
+                                <select id="hour-year" class="gallery-filter-select" aria-label="Year" hidden></select>
+                            </div>
+                            <div id="hour-slider-wrap" hidden>
+                                <input type="range" id="hour-slider" min="0" step="1">
+                                <div id="hour-months" class="hour-months" aria-hidden="true"><span>J</span><span>F</span><span>M</span><span>A</span><span>M</span><span>J</span><span>J</span><span>A</span><span>S</span><span>O</span><span>N</span><span>D</span></div>
+                            </div>
+                            <p class="chart-subtitle" id="hour-label"></p>
                             <div class="chart-wrap"><canvas id="chart-activity"></canvas></div>
                         </div>
                     </div>
@@ -728,44 +802,6 @@
                         <div class="featured-grid" id="featured-grid"></div>
                     </div>
 
-                    <div class="gallery-section" id="gallery-section" hidden>
-                        <div class="gallery-header">
-                            <h3 class="section-title">Media Gallery</h3>
-                            <div class="gallery-filters">
-                                <select id="gallery-species-filter" class="gallery-filter-select">
-                                    <option value="">All Species</option>
-                                </select>
-                                <select id="gallery-type-filter" class="gallery-filter-select">
-                                    <option value="">Images &amp; Videos</option>
-                                    <option value="image">Images only</option>
-                                    <option value="video">Videos only</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="gallery-grid" id="gallery-grid"></div>
-                    </div>
-
-                    <div class="table-section">
-                        <div class="table-header">
-                            <h3 class="section-title">All Observations</h3>
-                            <div class="export-btns"><button type="button" class="btn-secondary btn-sm" id="export-csv-btn">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                                Export CSV
-                            </button>
-                            <button type="button" class="btn-secondary btn-sm" id="export-history-btn" title="For occupancy models in R">Detection history</button>
-                            <button type="button" class="btn-secondary btn-sm" id="export-camtrap-btn" title="Standard exchange format for camera trap data">Camtrap DP</button></div>
-                        </div>
-                        <div class="table-toolbar">
-                            <input type="text" id="table-search" class="table-search" placeholder="Search observations...">
-                            <span class="table-row-count" id="table-row-count"></span>
-                        </div>
-                        <div class="table-wrap">
-                            <table class="data-table" id="data-table">
-                                <thead id="data-thead"></thead>
-                                <tbody id="data-tbody"></tbody>
-                            </table>
-                        </div>
-                    </div>
                 </div>
             </div>
         </section>
@@ -911,7 +947,16 @@
         </form>
     </div>
 
-    <div id="queue-status" class="queue-status" role="status" aria-live="polite" hidden></div>
+    <aside id="upload-panel" class="upload-panel" aria-label="Uploads" hidden>
+        <div class="upload-head">
+            <strong id="upload-title" role="status"></strong>
+            <span id="upload-pct"></span>
+        </div>
+        <div id="upload-bar" class="upload-bar" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+        <ul id="upload-list" class="upload-list" tabindex="0" aria-label="Files being uploaded"></ul>
+        <div id="upload-notes" class="upload-notes"></div>
+        <button type="button" class="btn-ghost btn-sm" id="upload-toggle" aria-expanded="true" aria-controls="upload-list">Hide files</button>
+    </aside>
 
     <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 

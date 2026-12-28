@@ -59,9 +59,21 @@ var SnapStats = (function () {
   // ===== Records =====
   function text(v) { return (v === null || v === undefined ? '' : v).toString().trim(); }
 
+  // Empty and human pictures are false triggers. Returns 'empty', 'human' or '' for a typed species name.
+  function falseType(name) {
+    var n = text(name).toLowerCase();
+    return /^(empty|blank|false trigger)$/.test(n) ? 'empty' : /^(humans?|persons?|people)$/.test(n) ? 'human' : '';
+  }
+  function isFalse(o) { return o.cls === 'empty' || o.cls === 'human'; }
+  function falseRemark(cls, notes) { return 'False trigger: ' + cls + (notes ? '. ' + notes : ''); }
+  function plainNotes(notes) { return text(notes).replace(/^False trigger: (empty|human)(\. )?/, ''); }
+
   function normalizeRow(row, customFields) {
     var species = text(row['Species']);
     var cls = text(row['Class']).toLowerCase() || (species ? 'animal' : 'unidentified');
+    if (cls === 'animal') cls = falseType(species) || cls;
+    var isFalseRow = cls === 'empty' || cls === 'human', notes = text(row['Notes']);
+    if (isFalseRow) { species = ''; notes = falseRemark(cls, plainNotes(notes)); }
     var count = parseInt(row['Count'], 10);
     var o = {
       id: text(row['Record ID']),
@@ -76,7 +88,7 @@ var SnapStats = (function () {
       longitude: text(row['Longitude']),
       locationName: text(row['Location Name']),
       mediaLink: text(row['Media Link']),
-      notes: text(row['Notes']),
+      notes: notes,
       timestamp: row['Timestamp'] || '',
       featured: text(row['Featured']).toLowerCase() === 'yes',
       deploymentId: text(row['Deployment ID']),
@@ -538,6 +550,28 @@ var SnapStats = (function () {
       stationsUsed: perStation.filter(Boolean).length, stations: perStation.length };
   }
 
+  // Rates use card imports only, because hand-entered records leave out the pictures nobody typed in.
+  function falseTriggers(input) {
+    var out = { total: 0, empty: 0, human: 0, files: 0, onCards: 0, stations: [], hours: { empty: new Array(24).fill(0), human: new Array(24).fill(0) } }, by = {};
+    input.forEach(function (o) {
+      var bad = isFalse(o);
+      if (bad) {
+        out.total++;
+        out[o.cls]++;
+        if (o.time) out.hours[o.cls][parseInt(o.time, 10)]++;
+      }
+      if (!o.fileKey) return;
+      var k = o.station || 'No location', s = by[k] = by[k] || { station: k, files: 0, empty: 0, human: 0 };
+      out.files++;
+      s.files++;
+      if (bad) { out.onCards++; s[o.cls]++; }
+    });
+    out.stations = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) {
+      return (b.empty + b.human) / b.files - (a.empty + a.human) / a.files || b.files - a.files;
+    });
+    return out;
+  }
+
   // ===== Full analysis =====
   function analyse(input, deployments, opts) {
     opts = Object.assign({ threshold: 30, from: '', to: '', today: new Date().toISOString().slice(0, 10) }, opts || {});
@@ -558,6 +592,7 @@ var SnapStats = (function () {
       threshold: opts.threshold, files: files, observations: animals.length, events: events.length, species: species.length,
       classes: { empty: 0, human: 0, unidentified: 0 },
       independence: species.map(function (sp) { return { species: sp, all: rawCounts[sp], events: bySpecies[sp].length }; }),
+      falseTriggers: falseTriggers(input),
       warnings: warnings
     };
     input.forEach(function (o) { if (out.classes[o.cls] !== undefined) out.classes[o.cls]++; });
@@ -746,6 +781,7 @@ var SnapStats = (function () {
     independentEvents: independentEvents, bandwidth: bandwidth, density: density, overlapEstimate: overlapEstimate,
     overlapWithCI: overlapWithCI, richness: richness, hill: hill, countModel: countModel, poissonCI: poissonCI,
     activeDays: activeDays, parseFaults: parseFaults, analyse: analyse, detectionHistory: detectionHistory,
+    falseType: falseType, isFalse: isFalse, falseRemark: falseRemark, plainNotes: plainNotes,
     wallMs: wallMs, dayNumber: dayNumber, dayString: dayString, rng: rng, MIN_CURVE: MIN_CURVE, MIN_RELIABLE: MIN_RELIABLE
   };
 })();
@@ -863,6 +899,22 @@ var SnapReport = (function () {
         table(['Species pair', 'Overlap', '95% interval', 'Sample'], an.overlap.map(function (o) {
           return [esc(o.a) + ' and ' + esc(o.b), f2(o.value), range(o.low, o.high, f2), o.reliable ? '30+ each' : 'small, provisional'];
         }), 1));
+    }
+
+    var ft = an.falseTriggers;
+    if (ft.total) {
+      var share = function (n, of) { return of ? Math.round(n / of * 100) + '%' : '–'; };
+      var stack = axes(pal, 'Hour of day', 'Files');
+      stack.x.stacked = stack.y.stacked = true;
+      stack.y.ticks.precision = 0;
+      charts.push({ id: p + 'false', config: { type: 'bar', data: { labels: ft.hours.empty.map(function (_, i) { return (i < 10 ? '0' : '') + i; }), datasets: [
+        { label: 'Empty', data: ft.hours.empty, backgroundColor: pal.series[1] }, { label: 'Human', data: ft.hours.human, backgroundColor: pal.series[2] }
+      ] }, options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: true, position: 'top', labels: { color: pal.ink } } }, scales: stack } } });
+      html += card('False triggers', 'Files with no animal: empty pictures, and people. They are left out of every animal figure. Many empty files at one camera often mean moving plants or sun on the sensor.',
+        '<p class="an-line"><b>' + ft.total + '</b> false trigger' + (ft.total === 1 ? '' : 's') + ': <b>' + ft.empty + '</b> empty, <b>' + ft.human + '</b> human.' +
+        (ft.files ? ' On imported cards, <b>' + share(ft.onCards, ft.files) + '</b> of ' + ft.files + ' files were false triggers.' : '') + '</p>' + chartBox(p + 'false', 230) +
+        (ft.stations.length ? table(['Station', 'Files', 'Empty', 'Human', 'False triggers'], ft.stations.slice(0, 20).map(function (s) { return [esc(s.station), s.files, s.empty, s.human, share(s.empty + s.human, s.files)]; }), 1) +
+          (ft.stations.length > 20 ? '<p class="an-sub">The 20 stations with the highest share, of ' + ft.stations.length + '.</p>' : '') : ''));
     }
 
     var r = an.richness;
@@ -1010,8 +1062,9 @@ var SnapReport = (function () {
   function emailNotes(input, an, opts) {
     var notes = [];
     if (!an.events) {
-      notes.push(input.length ? 'No animals were recorded in this period. ' + plural(input.length, 'file') + ' reviewed: ' + an.classes.empty + ' empty, ' + an.classes.human + ' with people, ' + an.classes.unidentified + ' unidentified.' : 'No records are dated in this period. If a memory card is waiting, import it and send the report again.');
+      notes.push(input.length ? 'No animals were recorded in this period. ' + plural(input.length, 'file') + ' reviewed: ' + plural(an.falseTriggers.total, 'false trigger') + ' (' + an.classes.empty + ' empty, ' + an.classes.human + ' human) and ' + an.classes.unidentified + ' unidentified.' : 'No records are dated in this period. If a memory card is waiting, import it and send the report again.');
     }
+    if (an.events && an.falseTriggers.total) notes.push(plural(an.falseTriggers.total, 'false trigger') + ': ' + an.falseTriggers.empty + ' empty, ' + an.falseTriggers.human + ' human.');
     var p = opts.previous;
     if (p && (an.events || p.an.events)) {
       var both = an.rates.length && p.an.rates.length;
@@ -1374,17 +1427,20 @@ function addEntries_(project, entries) {
   entries.forEach(checkEntry_);
   return locked_(function () {
     var sheet = projectSheet_(project), headers = ensureColumns_(sheet);
-    var idCol = headers.indexOf('Record ID') + 1, last = sheet.getLastRow(), have = {};
-    if (last > 1) sheet.getRange(2, idCol, last - 1, 1).getValues().forEach(function (r) { have[r[0]] = true; });
-    var rows = [];
+    var last = sheet.getLastRow(), have = known_(sheet, headers), rows = [], duplicates = 0;
     entries.forEach(function (e) {
-      if (!have[e.recordId]) { rows.push(entryRow_(headers, e)); have[e.recordId] = true; }
+      if (have.ids[e.recordId]) return;
+      have.ids[e.recordId] = true;
+      // Two people can import the same card at the same time.
+      if (e.fileKey && have.files[e.fileKey]) { duplicates++; return; }
+      have.files[e.fileKey] = true;
+      rows.push(entryRow_(headers, e));
     });
     if (rows.length) {
       if (sheet.getMaxRows() < last + rows.length) sheet.insertRowsAfter(sheet.getMaxRows(), last + rows.length - sheet.getMaxRows());
       sheet.getRange(last + 1, 1, rows.length, headers.length).setValues(rows);
     }
-    return { saved: entries.map(function (e) { return e.recordId; }) };
+    return { saved: entries.map(function (e) { return e.recordId; }), duplicates: duplicates };
   });
 }
 
@@ -1417,11 +1473,19 @@ function editEntry_(d) {
     if (d.wholeEvent && event) {
       rows_(sheet, headers.length).forEach(function (r, i) { if (r[eventCol] === event && i + 2 !== row) rows.push(i + 2); });
     }
+    var isFalse = e.cls === 'empty' || e.cls === 'human';
+    if (isFalse) e = Object.assign({}, e, { species: '', count: 0, behavior: '' });
     ['date', 'time', 'timeSource', 'species', 'count', 'behavior', 'locationName', 'notes', 'cls'].forEach(function (k, i) {
       if (e[k] === undefined) return;
       var h = k === 'count' ? 'Count' : Object.keys(ENTRY_KEYS).filter(function (x) { return ENTRY_KEYS[x] === k; })[0];
-      var value = k === 'count' ? Math.max(1, parseInt(e[k], 10) || 1) : cell_(e[k]);
-      (i < 3 ? [row] : rows).forEach(function (n) { sheet.getRange(n, headers.indexOf(h) + 1).setValue(value); });
+      var value = k === 'count' ? (isFalse ? 0 : Math.max(1, parseInt(e[k], 10) || 1)) : cell_(e[k]);
+      (i < 3 ? [row] : rows).forEach(function (n) {
+        // A record moved to another place must not keep the old camera or its coordinates.
+        if (k === 'locationName' && String(sheet.getRange(n, headers.indexOf(h) + 1).getValue()) !== String(e[k]).trim()) {
+          ['Deployment ID', 'Latitude', 'Longitude'].forEach(function (x) { sheet.getRange(n, headers.indexOf(x) + 1).setValue(''); });
+        }
+        sheet.getRange(n, headers.indexOf(h) + 1).setValue(value);
+      });
     });
   });
 }
@@ -1445,16 +1509,28 @@ function mediaFolder_(project, e, mime) {
 
 function mime_(m) { return /^(image|video)\/[\w.+-]+$/.test(m || '') ? m : 'application/octet-stream'; }
 
-function recordExists_(project, id) {
-  var sheet = projectSheet_(project), headers = headers_(sheet);
-  if (headers.indexOf('Record ID') < 0) return false;
-  try { findRow_(sheet, headers, id); return true; } catch (e) { return false; }
+function known_(sheet, headers) {
+  var last = sheet.getLastRow(), out = { ids: {}, files: {} };
+  if (last < 2) return out;
+  [['Record ID', out.ids], ['File Key', out.files]].forEach(function (c) {
+    var i = headers.indexOf(c[0]);
+    if (i >= 0) sheet.getRange(2, i + 1, last - 1, 1).getValues().forEach(function (r) { if (r[0]) c[1][r[0]] = true; });
+  });
+  return out;
+}
+
+// Returns an answer when nothing needs uploading, because the record or the same file is already stored.
+function already_(project, e) {
+  var sheet = projectSheet_(project), have = known_(sheet, headers_(sheet));
+  if (have.ids[e.recordId]) return { saved: [e.recordId], duplicates: 0 };
+  return e.fileKey && have.files[e.fileKey] ? { saved: [e.recordId], duplicates: 1 } : null;
 }
 
 function uploadSmall_(d) {
   var e = d.entry;
   checkEntry_(e);
-  if (recordExists_(d.project, e.recordId)) return { saved: [e.recordId] };
+  var done = already_(d.project, e);
+  if (done) return done;
   var mime = mime_(d.mimeType), folder = mediaFolder_(d.project, e, mime);
   // The name contains the record ID, so a retry finds the file from the first attempt.
   var existing = folder.getFilesByName(e.fileName);
@@ -1480,7 +1556,7 @@ function drivePut_(up, headers, bytes) {
     var h = res.getHeaders(), m = String(h.Range || h.range || '').match(/-(\d+)$/);
     return { offset: m ? +m[1] + 1 : 0 };
   }
-  return { gone: code === 404 || code === 410, error: 'Drive refused the upload (' + code + ')' };
+  return { gone: code === 404 || code === 410, error: 'Drive refused the upload: ' + driveReason_(res) };
 }
 
 // The Drive upload address stays on the server; the app only ever sees how many bytes have arrived.
@@ -1488,7 +1564,8 @@ function startUpload_(d) {
   var e = d.entry;
   checkEntry_(e);
   need_(d.size > 0, 'File is empty');
-  if (recordExists_(d.project, e.recordId)) return { saved: true };
+  var done = already_(d.project, e);
+  if (done) return done;
   purgeUploads_();
   var up = upload_(e.recordId);
   if (up && up.fileId) return { complete: true };
@@ -1524,7 +1601,8 @@ function uploadChunk_(d) {
 function finishUpload_(d) {
   var e = d.entry;
   checkEntry_(e);
-  if (recordExists_(d.project, e.recordId)) { upload_(e.recordId, null); return { saved: [e.recordId] }; }
+  var done = already_(d.project, e);
+  if (done) { upload_(e.recordId, null); return done; }
   var up = upload_(e.recordId);
   need_(up && up.fileId, 'The file has not finished uploading');
   e.mediaLink = DriveApp.getFileById(up.fileId).getUrl();

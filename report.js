@@ -112,6 +112,22 @@ var SnapReport = (function () {
         }), 1));
     }
 
+    var ft = an.falseTriggers;
+    if (ft.total) {
+      var share = function (n, of) { return of ? Math.round(n / of * 100) + '%' : '–'; };
+      var stack = axes(pal, 'Hour of day', 'Files');
+      stack.x.stacked = stack.y.stacked = true;
+      stack.y.ticks.precision = 0;
+      charts.push({ id: p + 'false', config: { type: 'bar', data: { labels: ft.hours.empty.map(function (_, i) { return (i < 10 ? '0' : '') + i; }), datasets: [
+        { label: 'Empty', data: ft.hours.empty, backgroundColor: pal.series[1] }, { label: 'Human', data: ft.hours.human, backgroundColor: pal.series[2] }
+      ] }, options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { display: true, position: 'top', labels: { color: pal.ink } } }, scales: stack } } });
+      html += card('False triggers', 'Files with no animal: empty pictures, and people. They are left out of every animal figure. Many empty files at one camera often mean moving plants or sun on the sensor.',
+        '<p class="an-line"><b>' + ft.total + '</b> false trigger' + (ft.total === 1 ? '' : 's') + ': <b>' + ft.empty + '</b> empty, <b>' + ft.human + '</b> human.' +
+        (ft.files ? ' On imported cards, <b>' + share(ft.onCards, ft.files) + '</b> of ' + ft.files + ' files were false triggers.' : '') + '</p>' + chartBox(p + 'false', 230) +
+        (ft.stations.length ? table(['Station', 'Files', 'Empty', 'Human', 'False triggers'], ft.stations.slice(0, 20).map(function (s) { return [esc(s.station), s.files, s.empty, s.human, share(s.empty + s.human, s.files)]; }), 1) +
+          (ft.stations.length > 20 ? '<p class="an-sub">The 20 stations with the highest share, of ' + ft.stations.length + '.</p>' : '') : ''));
+    }
+
     var r = an.richness;
     if (r) {
       if (an.accumulation.length > 1) {
@@ -257,8 +273,9 @@ var SnapReport = (function () {
   function emailNotes(input, an, opts) {
     var notes = [];
     if (!an.events) {
-      notes.push(input.length ? 'No animals were recorded in this period. ' + plural(input.length, 'file') + ' reviewed: ' + an.classes.empty + ' empty, ' + an.classes.human + ' with people, ' + an.classes.unidentified + ' unidentified.' : 'No records are dated in this period. If a memory card is waiting, import it and send the report again.');
+      notes.push(input.length ? 'No animals were recorded in this period. ' + plural(input.length, 'file') + ' reviewed: ' + plural(an.falseTriggers.total, 'false trigger') + ' (' + an.classes.empty + ' empty, ' + an.classes.human + ' human) and ' + an.classes.unidentified + ' unidentified.' : 'No records are dated in this period. If a memory card is waiting, import it and send the report again.');
     }
+    if (an.events && an.falseTriggers.total) notes.push(plural(an.falseTriggers.total, 'false trigger') + ': ' + an.falseTriggers.empty + ' empty, ' + an.falseTriggers.human + ' human.');
     var p = opts.previous;
     if (p && (an.events || p.an.events)) {
       var both = an.rates.length && p.an.rates.length;

@@ -3,7 +3,7 @@ var SnapImport = (function () {
   'use strict';
 
   var SMALL_FILE = 8 * 1024 * 1024;
-  var CHUNK = 8 * 1024 * 1024; // Drive needs multiples of 256 KB
+  var CHUNK = 4 * 1024 * 1024; // Drive needs multiples of 256 KB
   var MAX_SERVER_TRIES = 5;
 
   // ===== Camera times =====
@@ -167,44 +167,172 @@ var SnapImport = (function () {
     });
   }
 
+  var TEMP_FOLDER = 'SnapWild temporary files';
+
   function createQueue(api, onChange) {
-    var dbp = null, running = false, again = false, timer = null, saved = 0, live = {};
+    var dbp = null, running = false, again = false, timer = null, live = {}, sending = {}, copyJobs = {}, copying = false;
+    var folder = null, dir = null, copyError = '', bytesPerSecond = 0;
+    var streak = 0, pausedUntil = 0, pausedWhy = '';
+    var saved = 0, duplicates = 0, doneFiles = 0, doneWeight = 0;
+
     function db() { return dbp || (dbp = openDb()); }
     function tx(mode, fn) {
       return db().then(function (d) {
         return new Promise(function (ok, no) {
           var t = d.transaction(['queue', 'files'], mode), out = fn(t.objectStore('queue'), t.objectStore('files'));
           t.oncomplete = function () { ok(out && out.result); };
-          t.onerror = t.onabort = function () { no(t.error || new Error('This device could not store the file')); };
+          t.onerror = t.onabort = function () { no(t.error || new Error('This device could not store the tags')); };
         });
       });
     }
     function all() { return tx('readonly', function (q) { return q.getAll(); }); }
-    function put(item) { return tx('readwrite', function (q) { q.put(item); }); }
-    function remove(ids) { return tx('readwrite', function (q, f) { ids.forEach(function (id) { q.delete(id); f.delete(id); }); }).then(function () { ids.forEach(function (id) { delete live[id]; }); }); }
-    // Files are read from the card as they upload, so after a reload the card must be chosen again.
-    function needsCard(i) { return !!i.direct && !live[i.id]; }
+
+    // Reads and writes in one step, so an item that finished meanwhile is never put back.
+    function change(ids, fn) {
+      var found = 0;
+      return tx('readwrite', function (q) {
+        ids.forEach(function (id) {
+          q.get(id).onsuccess = function (e) { var i = e.target.result; if (i) { found++; fn(i); q.put(i); } };
+        });
+      }).then(function () { return found; });
+    }
+
+    function drop(ids) {
+      return tx('readwrite', function (q, f) { ids.forEach(function (id) { q.delete(id); f.delete(id); }); }).then(function () { ids.forEach(function (id) { delete live[id]; }); });
+    }
+
+    // ----- What each item is waiting for -----
+    function isDone(i) { return i.status === 'done'; }
+    function needsCard(i) { return !isDone(i) && !!i.direct && !live[i.id] && !i.copied; }
+    function needsFolder(i) { return !isDone(i) && !!i.copied && !live[i.id] && !dir; }
+    function weight(i) { return Math.max(i.size, 5000); }
 
     function notify() {
       return all().then(function (items) {
-        var failed = items.filter(function (i) { return i.status === 'failed' && !needsCard(i); }), card = items.filter(needsCard);
-        onChange({ pending: items.length - failed.length - card.length, reading: Object.keys(live).length, card: card, failed: failed, saved: saved });
+        var card = items.filter(needsCard), locked = items.filter(needsFolder), left = items.filter(isDone);
+        var rest = items.filter(function (i) { return !isDone(i) && !needsCard(i) && !needsFolder(i); });
+        var bad = rest.filter(function (i) { return i.status === 'failed'; }), pending = rest.filter(function (i) { return i.status !== 'failed'; });
+        pending.sort(function (a, b) { return (sending[b.id] ? 1 : 0) - (sending[a.id] ? 1 : 0) || a.created - b.created; });
+        if (!rest.some(function (i) { return i.temp && !i.copied && live[i.id]; })) copyError = '';
+        onChange({ offline: pending.some(function (i) { return i.error && !i.tries && i.nextAt > Date.now(); }), pending: pending, failed: bad, card: card, locked: locked, leftover: left, onCard: Object.keys(live).length, saved: saved, duplicates: duplicates, doneFiles: doneFiles,
+          paused: pausedUntil > Date.now() ? pausedWhy : '', copyError: copyError, folder: folder ? folder.name : '' });
+        if (!pending.length) { doneFiles = 0; doneWeight = 0; }
       });
     }
 
-    // Resolves once the tags are stored on this device. The files themselves are not copied.
-    function add(list) {
+    // Google only confirms whole parts, so progress inside a part is estimated from the measured speed.
+    function percent(id) {
+      var s = sending[id];
+      if (!s || !s.size) return 0;
+      var guess = s.part ? Math.min(s.part * 0.95, (Date.now() - s.at) / 1000 * (bytesPerSecond || 60000)) : 0;
+      return Math.min(99, Math.floor((s.sent + guess) / s.size * 100));
+    }
+
+    function overall(pending) {
+      var total = doneWeight, now = doneWeight;
+      pending.forEach(function (i) { total += weight(i); now += weight(i) * percent(i.id) / 100; });
+      return total ? Math.min(pending.length ? 99 : 100, Math.floor(now / total * 100)) : 100;
+    }
+
+    // Resolves once the tags are stored on this device. Files are copied only when a folder was chosen.
+    function add(list, copy) {
       return tx('readwrite', function (q) {
         list.forEach(function (x) {
-          q.put({ id: x.entry.recordId, project: x.project, entry: x.entry, hasFile: !!x.file, direct: !!x.file, size: x.file ? x.file.size : 0, mime: x.mime || '', status: 'pending', tries: 0, nextAt: 0, error: '', created: Date.now() });
+          var id = x.entry.recordId, ext = x.file ? (x.file.name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase() : '';
+          q.put({ id: id, project: x.project, entry: x.entry, name: x.file ? x.file.name : '', hasFile: !!x.file, direct: !!x.file, temp: x.file && copy && dir ? id + ext : '', copied: false,
+            size: x.file ? x.file.size : 0, mime: x.mime || '', status: 'pending', tries: 0, nextAt: 0, error: '', created: Date.now() });
+          if (x.file) live[id] = x.file;
         });
-      }).then(function () {
-        list.forEach(function (x) { if (x.file) live[x.entry.recordId] = x.file; });
-        notify();
-        run();
+      }).then(function () { notify(); run(); copyAll(); }, function (e) {
+        list.forEach(function (x) { delete live[x.entry.recordId]; });
+        throw e;
       });
     }
 
+    // ----- Temporary copies -----
+    function openFolder(handle) {
+      return handle.getDirectoryHandle(TEMP_FOLDER, { create: true }).then(function (d) { folder = handle; dir = d; copyError = ''; });
+    }
+
+    function setFolder(handle) {
+      return handle.getDirectoryHandle('DCIM').then(function () { return true; }, function () { return false; }).then(function (isCard) {
+        if (isCard) throw new Error('That looks like the memory card. Choose a folder on this computer.');
+        return Promise.all([all(), folder ? folder.isSameEntry(handle) : true]);
+      }).then(function (r) {
+        if (!r[1] && r[0].some(function (i) { return i.copied; })) throw new Error('Files are still waiting in "' + folder.name + '". Let them finish before changing the folder.');
+        return openFolder(handle);
+      }).then(function () {
+        return tx('readwrite', function (q, f) { f.put(handle, 'folder'); });
+      }).then(afterFolder);
+    }
+
+    function restoreFolder() {
+      return tx('readonly', function (q, f) { return f.get('folder'); }).then(function (handle) {
+        if (!handle || !handle.queryPermission) return null;
+        folder = handle;
+        return handle.queryPermission({ mode: 'readwrite' }).then(function (p) { return p === 'granted' ? openFolder(handle) : null; });
+      }).catch(function () { dir = null; }).then(afterFolder);
+    }
+
+    // Must be called from a click, because the browser asks the person.
+    function allowFolder() {
+      if (!folder) return Promise.reject(new Error('Choose a folder first'));
+      return folder.requestPermission({ mode: 'readwrite' }).then(function (p) {
+        if (p !== 'granted') throw new Error('Access to "' + folder.name + '" was not allowed');
+        return openFolder(folder);
+      }).then(afterFolder);
+    }
+
+    function afterFolder() {
+      return (dir ? all().then(function (items) { return finish(items.filter(isDone)); }) : Promise.resolve()).then(function () { notify(); run(); copyAll(); });
+    }
+
+    function deleteCopy(name) {
+      if (!dir) return Promise.resolve(false);
+      return dir.removeEntry(name).then(function () { return true; }, function (e) { return e.name === 'NotFoundError'; });
+    }
+
+    function copyAll() {
+      if (copying || !dir || copyError) return;
+      copying = true;
+      all().then(function next(items) {
+        var i = items.filter(function (x) { return x.temp && !x.copied && !isDone(x) && live[x.id]; })[0];
+        if (!i || !dir || copyError) return null;
+        copyJobs[i.id] = copyOne(i);
+        return copyJobs[i.id].then(function () { delete copyJobs[i.id]; notify(); return all().then(next); });
+      }).catch(function (e) { copyError = e.message; }).then(function () { copying = false; });
+    }
+
+    function copyOne(i) {
+      var file = live[i.id], handle;
+      return dir.getFileHandle(i.temp, { create: true }).then(function (h) { handle = h; return h.createWritable(); })
+        .then(function (w) { return file.stream().pipeTo(w); })
+        .then(function () { return handle.getFile(); })
+        .then(function (f) { if (f.size !== i.size) throw new Error('the copy is incomplete'); return change([i.id], function (x) { x.copied = true; }); })
+        .then(function (kept) { if (kept) { delete live[i.id]; run(); } else return deleteCopy(i.temp); })
+        .catch(function (err) {
+          return deleteCopy(i.temp).then(function () { return file.slice(0, 1).arrayBuffer(); }).then(function () { copyError = err.message || String(err); }, function () { delete live[i.id]; });
+        });
+    }
+
+    // Removes finished items, deleting their temporary copy first.
+    function finish(items) {
+      var plain = items.filter(function (i) { return !i.temp; }).map(function (i) { return i.id; }), copies = items.filter(function (i) { return i.temp; });
+      return drop(plain).then(function () {
+        return change(copies.map(function (i) { return i.id; }), function (i) { i.status = 'done'; });
+      }).then(function () {
+        return Promise.all(copies.map(function (i) {
+          delete live[i.id];
+          return Promise.resolve(copyJobs[i.id]).then(function () { return all(); }).then(function (now) {
+            var x = now.filter(function (n) { return n.id === i.id; })[0];
+            if (!x) return null;
+            return (x.copied || dir ? deleteCopy(i.temp) : Promise.resolve(true)).then(function (gone) { return gone ? drop([i.id]) : null; });
+          });
+        }));
+      });
+    }
+
+    // ----- Sending -----
     function toBase64(blob) {
       return new Promise(function (ok, no) {
         var r = new FileReader();
@@ -214,19 +342,39 @@ var SnapImport = (function () {
       });
     }
 
+    function fileOf(item) {
+      if (live[item.id]) return Promise.resolve(live[item.id]);
+      if (item.copied) return dir.getFileHandle(item.temp).then(function (h) { return h.getFile(); });
+      return tx('readonly', function (q, f) { return f.get(item.id); });
+    }
+
+    function sendPart(item, part, call) {
+      var s = sending[item.id];
+      s.part = part; s.at = Date.now();
+      return call().then(function (r) {
+        var seconds = (Date.now() - s.at) / 1000, speed = part / Math.max(0.2, seconds);
+        bytesPerSecond = bytesPerSecond ? bytesPerSecond * 0.6 + speed * 0.4 : speed;
+        s.part = 0;
+        return r;
+      });
+    }
+
     function sendFile(item) {
-      return (item.direct ? Promise.resolve(live[item.id]) : tx('readonly', function (q, f) { return f.get(item.id); })).then(function (file) {
+      sending[item.id] = { size: item.size, sent: 0, part: 0, at: 0 };
+      return fileOf(item).then(function (file) {
         if (!file) throw new Error('The stored file is missing. Import it again from the card.');
         if (item.size <= SMALL_FILE) {
-          return toBase64(file).then(function (data) { return api('uploadSmall', { project: item.project, entry: item.entry, mimeType: item.mime, fileData: data }); });
+          return toBase64(file).then(function (data) {
+            return sendPart(item, item.size, function () { return api('uploadSmall', { project: item.project, entry: item.entry, mimeType: item.mime, fileData: data }); });
+          });
         }
-        var finish = function () { return api('finishUpload', { project: item.project, entry: item.entry }); };
         var step = function (r) {
           if (r.saved) return r;
-          if (r.complete) return finish();
-          var from = r.offset;
-          return toBase64(file.slice(from, from + CHUNK)).then(function (data) {
-            return api('uploadChunk', { recordId: item.id, offset: from, data: data });
+          if (r.complete) return api('finishUpload', { project: item.project, entry: item.entry });
+          var from = r.offset, blob = file.slice(from, from + CHUNK);
+          sending[item.id].sent = from;
+          return toBase64(blob).then(function (data) {
+            return sendPart(item, blob.size, function () { return api('uploadChunk', { recordId: item.id, offset: from, data: data }); });
           }).then(function (n) {
             if (!n.complete && !(n.offset > from)) throw new Error('The upload is not advancing');
             return step(n);
@@ -236,29 +384,40 @@ var SnapImport = (function () {
       });
     }
 
+    function sent(items, r) {
+      streak = 0;
+      saved += items.length;
+      duplicates += (r && r.duplicates) || 0;
+      items.forEach(function (i) { doneWeight += weight(i); if (i.hasFile) doneFiles++; });
+      return finish(items);
+    }
+
     function failed(items, err) {
-      return Promise.all(items.map(function (item) {
-        // The card was taken out: wait for it instead of counting a failure.
-        if (item.direct && /^Not(Readable|Found)Error$/.test(err.name)) { delete live[item.id]; return null; }
-        item.error = err.message;
-        if (err.offline) item.nextAt = Date.now() + 15000;
-        else {
-          item.tries++;
-          item.nextAt = Date.now() + Math.min(300000, 5000 * Math.pow(3, item.tries - 1));
-          if (item.tries >= MAX_SERVER_TRIES) item.status = 'failed';
-        }
-        return put(item);
-      }));
+      // The card or the folder went away: wait for it instead of counting a failure.
+      if (items[0].direct && /^Not(Readable|Found|Allowed)Error$/.test(err.name)) {
+        var i = items[0];
+        if (live[i.id]) { delete live[i.id]; return Promise.resolve(); }
+        if (err.name === 'NotAllowedError') { dir = null; return Promise.resolve(); }
+        return change([i.id], function (x) { x.copied = false; });
+      }
+      if (!err.offline && ++streak >= 4) { pausedUntil = Date.now() + 300000; pausedWhy = err.message; }
+      return change(items.map(function (x) { return x.id; }), function (x) {
+        x.error = err.message;
+        if (err.offline) { x.nextAt = Date.now() + 15000; return; }
+        x.tries++;
+        x.nextAt = Date.now() + Math.min(300000, 5000 * Math.pow(3, x.tries - 1));
+        if (x.tries >= MAX_SERVER_TRIES) x.status = 'failed';
+      });
     }
 
     function work() {
       return all().then(function (items) {
-        items = items.filter(function (i) { return !needsCard(i); });
-        var ready = items.filter(function (i) { return i.status === 'pending' && i.nextAt <= Date.now(); }).sort(function (a, b) { return a.created - b.created; });
+        items = items.filter(function (i) { return i.status === 'pending' && !needsCard(i) && !needsFolder(i); });
+        var now = Date.now(), ready = pausedUntil > now ? [] : items.filter(function (i) { return i.nextAt <= now; }).sort(function (a, b) { return a.created - b.created; });
         if (!ready.length) {
-          var waiting = items.filter(function (i) { return i.status === 'pending'; });
           clearTimeout(timer);
-          if (waiting.length) timer = setTimeout(run, Math.max(1000, Math.min.apply(null, waiting.map(function (i) { return i.nextAt; })) - Date.now()));
+          var at = Math.max(pausedUntil, Math.min.apply(null, items.map(function (i) { return i.nextAt; })));
+          if (items.length) timer = setTimeout(run, Math.max(1000, at - now));
           return;
         }
         var project = ready[0].project, jobs = [];
@@ -266,23 +425,20 @@ var SnapImport = (function () {
         if (plain.length) jobs.push({ items: plain, go: function () { return api('addEntries', { project: project, entries: plain.map(function (i) { return i.entry; }) }); } });
         ready.filter(function (i) { return i.hasFile; }).slice(0, 2).forEach(function (i) { jobs.push({ items: [i], go: function () { return sendFile(i); } }); });
         var stop = false;
-        return Promise.all(jobs.map(function (j) {
-          return j.go().then(function () {
-            saved += j.items.length;
-            return remove(j.items.map(function (i) { return i.id; }));
-          }, function (err) {
-            if (err.code === 'AUTH' || err.code === 'SETUP') { stop = true; return; }
+        var going = Promise.all(jobs.map(function (j) {
+          return j.go().then(function (r) { return sent(j.items, r); }, function (err) {
+            if (err.code === 'AUTH' || err.code === 'SETUP') { stop = true; return null; }
             // One bad record must not hold back the rest of its batch.
             if (!err.offline && j.items.length > 1) {
               return j.items.reduce(function (p, i) {
-                return p.then(function () {
-                  return api('addEntries', { project: i.project, entries: [i.entry] }).then(function () { saved++; return remove([i.id]); }, function (e) { return failed([i], e); });
-                });
+                return p.then(function () { return api('addEntries', { project: i.project, entries: [i.entry] }).then(function (r) { return sent([i], r); }, function (e) { return failed([i], e); }); });
               }, Promise.resolve());
             }
             return failed(j.items, err);
-          });
-        })).then(notify).then(function () { if (!stop) return work(); });
+          }).then(function () { j.items.forEach(function (i) { delete sending[i.id]; }); return notify(); });
+        }));
+        notify();
+        return going.then(function () { if (!stop) return work(); });
       });
     }
 
@@ -301,20 +457,24 @@ var SnapImport = (function () {
       var byKey = {}, found = 0;
       scanned.forEach(function (s) { byKey[s.key] = s.file; });
       return all().then(function (items) {
-        items.forEach(function (i) { if (i.project === project && needsCard(i) && byKey[i.entry.fileKey]) { live[i.id] = byKey[i.entry.fileKey]; found++; } });
-        if (found) retry();
-        return found;
+        items.forEach(function (i) { if (i.project === project && (needsCard(i) || needsFolder(i)) && byKey[i.entry.fileKey]) { live[i.id] = byKey[i.entry.fileKey]; found++; } });
+        return found ? retry().then(function () { return found; }) : 0;
       });
     }
 
     function retry() {
+      streak = 0; pausedUntil = 0; copyError = '';
       return all().then(function (items) {
-        return Promise.all(items.map(function (i) { i.status = 'pending'; i.tries = 0; i.nextAt = 0; return put(i); }));
-      }).then(function () { notify(); run(); });
+        return change(items.filter(function (i) { return !isDone(i); }).map(function (i) { return i.id; }), function (i) { if (!isDone(i)) { i.status = 'pending'; i.tries = 0; i.nextAt = 0; } });
+      }).then(function () { notify(); run(); copyAll(); });
     }
 
     window.addEventListener('online', retry);
-    return { add: add, all: all, run: run, retry: retry, attach: attach, notify: notify, remove: function (ids) { return remove(ids).then(notify); } };
+    return {
+      add: add, all: all, run: run, retry: retry, attach: attach, notify: notify, percent: percent, overall: overall,
+      setFolder: setFolder, restoreFolder: restoreFolder, allowFolder: allowFolder, folderName: function () { return folder ? folder.name : ''; }, folderReady: function () { return !!dir; },
+      discard: function (items) { return finish(items).then(notify); }, forget: function (items) { return drop(items.map(function (i) { return i.id; })).then(notify); }
+    };
   }
 
   return { readExif: readExif, readAviDate: readAviDate, parseOverlay: parseOverlay, shiftStamp: shiftStamp, fileKey: fileKey, scanFiles: scanFiles, groupBursts: groupBursts, readAiResults: readAiResults, createQueue: createQueue };

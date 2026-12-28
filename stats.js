@@ -56,9 +56,21 @@ var SnapStats = (function () {
   // ===== Records =====
   function text(v) { return (v === null || v === undefined ? '' : v).toString().trim(); }
 
+  // Empty and human pictures are false triggers. Returns 'empty', 'human' or '' for a typed species name.
+  function falseType(name) {
+    var n = text(name).toLowerCase();
+    return /^(empty|blank|false trigger)$/.test(n) ? 'empty' : /^(humans?|persons?|people)$/.test(n) ? 'human' : '';
+  }
+  function isFalse(o) { return o.cls === 'empty' || o.cls === 'human'; }
+  function falseRemark(cls, notes) { return 'False trigger: ' + cls + (notes ? '. ' + notes : ''); }
+  function plainNotes(notes) { return text(notes).replace(/^False trigger: (empty|human)(\. )?/, ''); }
+
   function normalizeRow(row, customFields) {
     var species = text(row['Species']);
     var cls = text(row['Class']).toLowerCase() || (species ? 'animal' : 'unidentified');
+    if (cls === 'animal') cls = falseType(species) || cls;
+    var isFalseRow = cls === 'empty' || cls === 'human', notes = text(row['Notes']);
+    if (isFalseRow) { species = ''; notes = falseRemark(cls, plainNotes(notes)); }
     var count = parseInt(row['Count'], 10);
     var o = {
       id: text(row['Record ID']),
@@ -73,7 +85,7 @@ var SnapStats = (function () {
       longitude: text(row['Longitude']),
       locationName: text(row['Location Name']),
       mediaLink: text(row['Media Link']),
-      notes: text(row['Notes']),
+      notes: notes,
       timestamp: row['Timestamp'] || '',
       featured: text(row['Featured']).toLowerCase() === 'yes',
       deploymentId: text(row['Deployment ID']),
@@ -535,6 +547,28 @@ var SnapStats = (function () {
       stationsUsed: perStation.filter(Boolean).length, stations: perStation.length };
   }
 
+  // Rates use card imports only, because hand-entered records leave out the pictures nobody typed in.
+  function falseTriggers(input) {
+    var out = { total: 0, empty: 0, human: 0, files: 0, onCards: 0, stations: [], hours: { empty: new Array(24).fill(0), human: new Array(24).fill(0) } }, by = {};
+    input.forEach(function (o) {
+      var bad = isFalse(o);
+      if (bad) {
+        out.total++;
+        out[o.cls]++;
+        if (o.time) out.hours[o.cls][parseInt(o.time, 10)]++;
+      }
+      if (!o.fileKey) return;
+      var k = o.station || 'No location', s = by[k] = by[k] || { station: k, files: 0, empty: 0, human: 0 };
+      out.files++;
+      s.files++;
+      if (bad) { out.onCards++; s[o.cls]++; }
+    });
+    out.stations = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) {
+      return (b.empty + b.human) / b.files - (a.empty + a.human) / a.files || b.files - a.files;
+    });
+    return out;
+  }
+
   // ===== Full analysis =====
   function analyse(input, deployments, opts) {
     opts = Object.assign({ threshold: 30, from: '', to: '', today: new Date().toISOString().slice(0, 10) }, opts || {});
@@ -555,6 +589,7 @@ var SnapStats = (function () {
       threshold: opts.threshold, files: files, observations: animals.length, events: events.length, species: species.length,
       classes: { empty: 0, human: 0, unidentified: 0 },
       independence: species.map(function (sp) { return { species: sp, all: rawCounts[sp], events: bySpecies[sp].length }; }),
+      falseTriggers: falseTriggers(input),
       warnings: warnings
     };
     input.forEach(function (o) { if (out.classes[o.cls] !== undefined) out.classes[o.cls]++; });
@@ -743,6 +778,7 @@ var SnapStats = (function () {
     independentEvents: independentEvents, bandwidth: bandwidth, density: density, overlapEstimate: overlapEstimate,
     overlapWithCI: overlapWithCI, richness: richness, hill: hill, countModel: countModel, poissonCI: poissonCI,
     activeDays: activeDays, parseFaults: parseFaults, analyse: analyse, detectionHistory: detectionHistory,
+    falseType: falseType, isFalse: isFalse, falseRemark: falseRemark, plainNotes: plainNotes,
     wallMs: wallMs, dayNumber: dayNumber, dayString: dayString, rng: rng, MIN_CURVE: MIN_CURVE, MIN_RELIABLE: MIN_RELIABLE
   };
 })();
