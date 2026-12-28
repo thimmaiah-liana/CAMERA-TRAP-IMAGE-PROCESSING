@@ -111,23 +111,23 @@
 
   // ===== Upload queue status =====
   var queue = SnapImport.createQueue(api, showQueue);
-  var lastSaved = 0, queueCounts = { pending: 0, failed: [] };
+  var lastSaved = 0, queueCounts = { pending: 0, reading: 0, card: [], failed: [] };
 
   function showQueue(c) {
     queueCounts = c;
     var el = document.getElementById('queue-status');
     if (c.saved > lastSaved) { state.dataFetched = false; lastSaved = c.saved; }
-    el.hidden = !c.pending && !c.failed.length;
+    var stuck = c.failed.concat(c.card);
+    el.hidden = !c.pending && !stuck.length;
     if (el.hidden) return;
-    el.innerHTML = (c.pending ? '<span>' + c.pending + ' waiting to upload' + (navigator.onLine ? '' : ' (offline)') + '</span>' : '') +
-      (c.failed.length ? '<span class="queue-failed" title="' + escapeHtml(c.failed[0].error) + '">' + c.failed.length + ' failed: ' + escapeHtml(c.failed[0].error) + '</span>' +
-        '<button type="button" class="btn-secondary btn-sm" id="queue-retry">Try again</button><button type="button" class="btn-ghost" id="queue-discard" title="Discard failed items">Discard</button>' : '');
-    if (c.failed.length) {
-      document.getElementById('queue-retry').onclick = queue.retry;
-      document.getElementById('queue-discard').onclick = function () {
-        if (confirm('Discard ' + c.failed.length + ' failed item(s)? Their tags will be lost. The files on your card are not touched.')) queue.remove(c.failed.map(function (i) { return i.id; }));
-      };
-    }
+    el.innerHTML = (c.pending ? '<span>' + c.pending + ' waiting to upload' + (navigator.onLine ? '' : ' (offline)') + (c.reading ? '. Keep the card in and this page open.' : '') + '</span>' : '') +
+      (c.card.length ? '<span class="queue-failed">' + c.card.length + ' tagged but not uploaded. Choose the same card again to finish.</span>' : '') +
+      (c.failed.length ? '<span class="queue-failed" title="' + escapeHtml(c.failed[0].error) + '">' + c.failed.length + ' failed: ' + escapeHtml(c.failed[0].error) + '</span><button type="button" class="btn-secondary btn-sm" id="queue-retry">Try again</button>' : '') +
+      (stuck.length ? '<button type="button" class="btn-ghost" id="queue-discard" title="Discard items that are not uploading">Discard</button>' : '');
+    if (c.failed.length) document.getElementById('queue-retry').onclick = queue.retry;
+    if (stuck.length) document.getElementById('queue-discard').onclick = function () {
+      if (confirm('Discard ' + stuck.length + ' item(s) that are not uploading? Their tags will be lost. The files on your card are not touched.')) queue.remove(stuck.map(function (i) { return i.id; }));
+    };
   }
 
   // ===== Init =====
@@ -2460,7 +2460,7 @@
     $('review-done-btn').addEventListener('click', function () { showReviewStep('pick'); showView('reports'); });
     $('review-again-btn').addEventListener('click', function () { showReviewStep('pick'); });
     document.addEventListener('keydown', reviewKeys);
-    window.addEventListener('beforeunload', function (e) { if (review && review.started && remainingEvents().length) e.preventDefault(); });
+    window.addEventListener('beforeunload', function (e) { if (queueCounts.reading || (review && review.started && remainingEvents().length)) e.preventDefault(); });
   }
 
   function reviewKeys(e) {
@@ -2498,6 +2498,7 @@
       var have = {}, twice = 0;
       state.observations.forEach(function (o) { if (o.fileKey) have[o.fileKey] = true; });
       r[1].forEach(function (q) { if (q.project === state.currentProject) have[q.entry.fileKey] = true; });
+      queue.attach(state.currentProject, r[2].items).then(function (n) { if (n) toast('Found ' + n + ' file(s) still waiting. Uploading them now.', 'success'); });
       review.items = r[2].items.filter(function (it) {
         if (have[it.key]) { twice++; return false; }
         return (have[it.key] = true);
@@ -2767,7 +2768,7 @@
       nextOpenEvent();
     }).catch(function (err) {
       mine.saving = false;
-      toast('Not saved: this device could not store the file (' + (err.name === 'QuotaExceededError' ? 'storage is full; wait for uploads to finish' : err.message) + ')', 'error');
+      toast('Not saved: this computer could not store the tags. Its disk may be full: free some space and try again. (' + err.message + ')', 'error');
     });
   }
 
@@ -2824,7 +2825,7 @@
     $('review-summary-text').innerHTML = done + ' file(s) tagged: ' + c.animal + ' with animals, ' + c.empty + ' empty, ' + c.human + ' with people, ' + c.unidentified + ' unidentified.' + (left ? ' ' + left + ' left for later.' : '') +
       (done ? '<br>Average ' + (sec / done).toFixed(1) + ' seconds per file.' : '') +
       (a.files ? '<br>AI check on ' + a.files + ' files: agreed on ' + a.agreed + ', called ' + a.missedAnimals + ' empty that were not, and flagged ' + a.falseAlarms + ' that were empty.' : '') +
-      (queueCounts.pending ? '<br>Uploads continue in the background. If you close this page they resume next time you open SnapWild on this device.' : '');
+      (queueCounts.pending ? '<br><strong>Keep the card in and this page open</strong> until uploads finish. If they are interrupted, choose the same card again to continue.' : '');
     review = null;
     showReviewStep('summary');
   }

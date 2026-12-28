@@ -168,7 +168,7 @@ var SnapImport = (function () {
   }
 
   function createQueue(api, onChange) {
-    var dbp = null, running = false, again = false, timer = null, saved = 0;
+    var dbp = null, running = false, again = false, timer = null, saved = 0, live = {};
     function db() { return dbp || (dbp = openDb()); }
     function tx(mode, fn) {
       return db().then(function (d) {
@@ -181,22 +181,28 @@ var SnapImport = (function () {
     }
     function all() { return tx('readonly', function (q) { return q.getAll(); }); }
     function put(item) { return tx('readwrite', function (q) { q.put(item); }); }
-    function remove(ids) { return tx('readwrite', function (q, f) { ids.forEach(function (id) { q.delete(id); f.delete(id); }); }); }
+    function remove(ids) { return tx('readwrite', function (q, f) { ids.forEach(function (id) { q.delete(id); f.delete(id); }); }).then(function () { ids.forEach(function (id) { delete live[id]; }); }); }
+    // Files are read from the card as they upload, so after a reload the card must be chosen again.
+    function needsCard(i) { return !!i.direct && !live[i.id]; }
 
     function notify() {
       return all().then(function (items) {
-        onChange({ pending: items.filter(function (i) { return i.status !== 'failed'; }).length, failed: items.filter(function (i) { return i.status === 'failed'; }), saved: saved });
+        var failed = items.filter(function (i) { return i.status === 'failed' && !needsCard(i); }), card = items.filter(needsCard);
+        onChange({ pending: items.length - failed.length - card.length, reading: Object.keys(live).length, card: card, failed: failed, saved: saved });
       });
     }
 
-    // Resolves only once everything is safely on this device.
+    // Resolves once the tags are stored on this device. The files themselves are not copied.
     function add(list) {
-      return tx('readwrite', function (q, f) {
+      return tx('readwrite', function (q) {
         list.forEach(function (x) {
-          q.put({ id: x.entry.recordId, project: x.project, entry: x.entry, hasFile: !!x.file, size: x.file ? x.file.size : 0, mime: x.mime || '', status: 'pending', tries: 0, nextAt: 0, error: '', created: Date.now() });
-          if (x.file) f.put(x.file, x.entry.recordId);
+          q.put({ id: x.entry.recordId, project: x.project, entry: x.entry, hasFile: !!x.file, direct: !!x.file, size: x.file ? x.file.size : 0, mime: x.mime || '', status: 'pending', tries: 0, nextAt: 0, error: '', created: Date.now() });
         });
-      }).then(function () { notify(); run(); });
+      }).then(function () {
+        list.forEach(function (x) { if (x.file) live[x.entry.recordId] = x.file; });
+        notify();
+        run();
+      });
     }
 
     function toBase64(blob) {
@@ -209,7 +215,7 @@ var SnapImport = (function () {
     }
 
     function sendFile(item) {
-      return tx('readonly', function (q, f) { return f.get(item.id); }).then(function (file) {
+      return (item.direct ? Promise.resolve(live[item.id]) : tx('readonly', function (q, f) { return f.get(item.id); })).then(function (file) {
         if (!file) throw new Error('The stored file is missing. Import it again from the card.');
         if (item.size <= SMALL_FILE) {
           return toBase64(file).then(function (data) { return api('uploadSmall', { project: item.project, entry: item.entry, mimeType: item.mime, fileData: data }); });
@@ -232,6 +238,8 @@ var SnapImport = (function () {
 
     function failed(items, err) {
       return Promise.all(items.map(function (item) {
+        // The card was taken out: wait for it instead of counting a failure.
+        if (item.direct && /^Not(Readable|Found)Error$/.test(err.name)) { delete live[item.id]; return null; }
         item.error = err.message;
         if (err.offline) item.nextAt = Date.now() + 15000;
         else {
@@ -245,6 +253,7 @@ var SnapImport = (function () {
 
     function work() {
       return all().then(function (items) {
+        items = items.filter(function (i) { return !needsCard(i); });
         var ready = items.filter(function (i) { return i.status === 'pending' && i.nextAt <= Date.now(); }).sort(function (a, b) { return a.created - b.created; });
         if (!ready.length) {
           var waiting = items.filter(function (i) { return i.status === 'pending'; });
@@ -287,6 +296,17 @@ var SnapImport = (function () {
       });
     }
 
+    // Gives waiting uploads their files back when the same card is chosen again.
+    function attach(project, scanned) {
+      var byKey = {}, found = 0;
+      scanned.forEach(function (s) { byKey[s.key] = s.file; });
+      return all().then(function (items) {
+        items.forEach(function (i) { if (i.project === project && needsCard(i) && byKey[i.entry.fileKey]) { live[i.id] = byKey[i.entry.fileKey]; found++; } });
+        if (found) retry();
+        return found;
+      });
+    }
+
     function retry() {
       return all().then(function (items) {
         return Promise.all(items.map(function (i) { i.status = 'pending'; i.tries = 0; i.nextAt = 0; return put(i); }));
@@ -294,7 +314,7 @@ var SnapImport = (function () {
     }
 
     window.addEventListener('online', retry);
-    return { add: add, all: all, run: run, retry: retry, notify: notify, remove: function (ids) { return remove(ids).then(notify); } };
+    return { add: add, all: all, run: run, retry: retry, attach: attach, notify: notify, remove: function (ids) { return remove(ids).then(notify); } };
   }
 
   return { readExif: readExif, readAviDate: readAviDate, parseOverlay: parseOverlay, shiftStamp: shiftStamp, fileKey: fileKey, scanFiles: scanFiles, groupBursts: groupBursts, readAiResults: readAiResults, createQueue: createQueue };

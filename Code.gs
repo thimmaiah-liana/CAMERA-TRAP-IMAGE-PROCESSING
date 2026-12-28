@@ -34,6 +34,20 @@ function setupSnapWild() {
   Logger.log('Team passcode: ' + code);
 }
 
+// Run when uploads fail with a permission error. Tick every box Google shows. Uploads nothing.
+function allowAccess() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  var res = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/about?fields=user', { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  need_(res.getResponseCode() === 200, 'Google Drive refused: ' + driveReason_(res));
+  Logger.log('All permissions are working. Uploads can start.');
+}
+
+function driveReason_(res) {
+  var text = res.getContentText();
+  try { text = JSON.parse(text).error.message; } catch (e) { /* not JSON */ }
+  return res.getResponseCode() + ' ' + String(text).slice(0, 200);
+}
+
 // Run to replace a passcode that has been shared too widely. Everyone must then enter the new one.
 function changePasscode() {
   PropertiesService.getScriptProperties().deleteProperty('TEAM_PASSCODE');
@@ -418,7 +432,7 @@ function startUpload_(d) {
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(d.size) },
     payload: JSON.stringify({ name: e.fileName, parents: [folder.getId()] })
   });
-  need_(res.getResponseCode() === 200, 'Could not start the Drive upload (' + res.getResponseCode() + ')');
+  need_(res.getResponseCode() === 200, 'Could not start the Drive upload: ' + driveReason_(res));
   var h = res.getHeaders();
   upload_(e.recordId, { uri: h.Location || h.location, size: d.size, mime: mime, at: Date.now() });
   return { offset: 0 };
